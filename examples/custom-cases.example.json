@@ -1,0 +1,4 @@
+[
+  {"id": "mine-1", "category": "custom", "prompt": "What is 2 + 2? Answer with just the number.", "check": {"type": "numeric", "expected": 4}},
+  {"id": "mine-2", "category": "custom", "prompt": "Say the word hello", "check": {"type": "contains", "expected": ["hello"]}}
+]

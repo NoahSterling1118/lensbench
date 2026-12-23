@@ -18,7 +18,7 @@
       runBenchmark:"Run benchmark", dashTitle:"Performance dashboard", dashNote:"From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.",
       byCategory:"Pass rate by category", errorKinds:"Error categories", reportsTitle:"Failure analysis & feedback reports", filter:"Filter",
       reportsNote:"Reports include environment, model, parameters, benchmark version, failures and reproduction steps — ready to attach to a developer feedback issue. LensBench never sends reports anywhere automatically.",
-      footer:"Open source (MIT). Not affiliated with xAI or Grok." },
+      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)" },
     zh: { tagline:"AI 评测与开发者实验场", connection:"连接设置", mode:"模式", endpoint:"接口地址",
       apiKey:"API 密钥（仅存内存，永不保存）", model:"模型", temperature:"温度", maxTokens:"最大 token", streaming:"流式输出",
       keyNote:"密钥仅保存在本标签页内存中——不保存、不记日志，只发送到你选择的接口。API 使用可能产生费用，请查看服务商定价。",
@@ -32,7 +32,7 @@
       runBenchmark:"运行基准测试", dashTitle:"性能面板", dashNote:"来自本标签页最近一次基准测试。服务商未报告的指标显示 N/A——绝不编造。",
       byCategory:"各类别通过率", errorKinds:"错误类别", reportsTitle:"失败分析与反馈报告", filter:"筛选",
       reportsNote:"报告包含环境、模型、参数、测试集版本、失败案例与复现步骤，可直接附到开发者反馈中。LensBench 绝不自动发送报告。",
-      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。" }
+      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）" }
   };
   var lang = localStorage.getItem("lb-lang") || "en";
   var theme = localStorage.getItem("lb-theme") || "dark";
@@ -57,9 +57,11 @@
   }
   function applyMode() {
     var m = $("mode").value;
+    var preset = LB.PROVIDERS[m] || LB.PROVIDERS.custom;
     $("endpointWrap").hidden = m === "demo";
-    $("keyWrap").hidden = m === "demo";
-    if (m === "grok") $("endpoint").value = "https://api.x.ai/v1";
+    $("keyWrap").hidden = !preset.needsKey;
+    if (preset.endpoint) $("endpoint").value = preset.endpoint;
+    if (preset.model && m !== "demo") $("model").value = preset.model;
     var badge = $("modeBadge");
     badge.textContent = m === "demo" ? "DEMO · SIMULATED" : "LIVE · " + m.toUpperCase();
     badge.className = "badge " + (m === "demo" ? "demo" : "live");
@@ -87,8 +89,8 @@
       });
     }
     if (!s.apiKey) return Promise.reject(new Error("Enter your API key first (it stays in memory only)."));
-    if (!s.model) return Promise.reject(new Error("Enter a model name."));
-    var body = { model: s.model, messages: messages, temperature: s.temperature, max_tokens: s.maxTokens, stream: !!s.stream };
+    if (!s.model && !opts.model) return Promise.reject(new Error("Enter a model name."));
+    var body = { model: opts.model || s.model, messages: messages, temperature: s.temperature, max_tokens: s.maxTokens, stream: !!s.stream };
     if (s.stream) body.stream_options = { include_usage: true };
     return fetch(s.endpoint + "/chat/completions", {
       method: "POST", signal: opts.signal,
@@ -311,9 +313,24 @@
     }).join("") : '<p class="note">Nothing here — run the benchmark, or no failures match this filter.</p>';
   }
   $("failFilter").addEventListener("change", renderFailures);
+  var customCases = [];
+  $("importCases").addEventListener("change", function () {
+    var file = $("importCases").files[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) { $("importStatus").textContent = "File too large (max 1 MB)."; return; }
+    file.text().then(function (txt) {
+      var parsed;
+      try { parsed = JSON.parse(txt); } catch (e) { $("importStatus").textContent = "Invalid JSON: " + e.message; return; }
+      var r = LB.validateCustomCases(parsed);
+      customCases = r.cases;
+      $("importStatus").textContent = r.cases.length + " custom case(s) imported" +
+        (r.errors.length ? " · " + r.errors.length + " rejected: " + r.errors.slice(0, 3).join("; ") : "") +
+        ". They run together with the selected categories.";
+    }).catch(function (e) { $("importStatus").textContent = "Could not read file: " + e.message; });
+  });
   $("benchCancel").addEventListener("click", function () { benchAbort = true; if (aborter) aborter.abort(); });
   $("benchRun").addEventListener("click", function () {
-    var cases = BENCH.CASES.filter(function (c) { return selectedCats.has(c.category); });
+    var cases = BENCH.CASES.filter(function (c) { return selectedCats.has(c.category); }).concat(customCases);
     if (!cases.length) { $("benchProgress").textContent = "Select at least one category."; return; }
     var s = settings();
     benchRuns = []; benchAbort = false;
@@ -330,6 +347,29 @@
           (s.mode === "demo" ? " · DEMO simulated — not a real model score" : "");
         $("benchSummary").innerHTML = statCards(LB.summarizeRuns(benchRuns), benchMeta);
         renderDashboard();
+        var modelB = $("compareModel").value.trim();
+        if (modelB && !benchAbort && !benchMeta._compared) {
+          benchMeta._compared = true;
+          var runsA = benchRuns.slice(), metaA = Object.assign({}, benchMeta);
+          $("benchProgress").textContent = "Running model B: " + modelB + " …";
+          runCases(cases, modelB).then(function (runsB) {
+            var cmp = LB.compareSummaries(LB.summarizeRuns(runsA), LB.summarizeRuns(runsB));
+            var pp = function (v) { return v === null ? "N/A" : (v >= 0 ? "+" : "") + (v * 100).toFixed(1) + " pp"; };
+            var dms = function (v) { return v === null ? "N/A" : (v >= 0 ? "+" : "") + Math.round(v) + " ms"; };
+            $("compareResult").innerHTML = "<h3>A/B comparison — A: " + esc(metaA.model) + " vs B: " + esc(modelB) +
+              (metaA.mode === "demo" ? " (DEMO simulated)" : "") + "</h3>" +
+              '<div class="stats">' +
+              [["Pass rate Δ (B−A)", pp(cmp.passRateDelta)], ["Success Δ", pp(cmp.successRateDelta)],
+               ["Latency p50 Δ", dms(cmp.latencyP50Delta)], ["TTFT p50 Δ", dms(cmp.ttftP50Delta)]]
+               .map(function (x) { return '<div class="stat"><b>' + esc(x[1]) + "</b><span>" + esc(x[0]) + "</span></div>"; }).join("") + "</div>" +
+              cmp.byCategory.map(function (c) {
+                return '<div class="bar-row"><span>' + esc(c.category) + '</span><span class="bar"><i style="width:' +
+                  (c.b === null ? 0 : c.b * 100) + '%"></i></span><span>B ' + (c.b === null ? "N/A" : (c.b * 100).toFixed(0) + "%") +
+                  " (" + pp(c.delta) + ")</span></div>";
+              }).join("");
+            $("benchProgress").textContent = "Done: A/B comparison complete" + (metaA.mode === "demo" ? " · DEMO simulated" : "");
+          });
+        }
         return;
       }
       var c = cases[i++];
@@ -360,6 +400,29 @@
     }
     next();
   });
+
+  function runCases(cases, modelOverride) {
+    var runs = [], i = 0;
+    return new Promise(function (resolve) {
+      (function step() {
+        if (i >= cases.length) return resolve(runs);
+        var c = cases[i++];
+        callModel([{ role: "user", content: c.prompt }], { model: modelOverride })
+          .then(function (r) {
+            var check = LB.checkCase(c, r.text);
+            runs.push({ caseId: c.id, category: c.category, prompt: c.prompt, output: r.text, pass: check.pass,
+              detail: check.detail, latencyMs: Math.round(r.latencyMs),
+              ttftMs: r.ttftMs === null ? null : Math.round(r.ttftMs), usage: r.usage, model: r.model, mode: r.mode, error: null });
+          })
+          .catch(function (e) {
+            runs.push({ caseId: c.id, category: c.category, prompt: c.prompt, output: "", pass: null, detail: "",
+              latencyMs: null, ttftMs: null, usage: null, model: modelOverride, mode: settings().mode,
+              error: e.message, errorKind: e.kind || "unknown" });
+          })
+          .finally(step);
+      })();
+    });
+  }
 
   // ---- Report downloads ----
   function needRuns() { if (!benchRuns.length) { alert("Run the benchmark first."); return false; } return true; }

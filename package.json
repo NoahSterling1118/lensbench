@@ -1,14 +1,19 @@
 {
   "name": "lensbench",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Open-source AI evaluation and developer playground for reproducible model testing, structured output validation, and performance analysis.",
   "license": "MIT",
   "author": "Ethan Yin",
   "homepage": "https://noahsterling1118.github.io/lensbench/",
-  "repository": { "type": "git", "url": "https://github.com/NoahSterling1118/lensbench.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NoahSterling1118/lensbench.git"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/logic.test.js tests/integration.test.mjs"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  }
 }

@@ -26,10 +26,10 @@ Serious LLM evaluation tools usually need Python, a server, an account, or a pro
 | Area | What it does |
 | --- | --- |
 | **Playground** | Model + parameter controls, streaming output, TTFT/latency/token readout, request cancellation, JSON export |
-| **Grok integration** | Preset for the xAI API (`https://api.x.ai/v1`, OpenAI-compatible chat completions, SSE streaming); any OpenAI-compatible endpoint works too |
+| **Grok integration** | Preset for the xAI API (`https://api.x.ai/v1`, OpenAI-compatible chat completions, SSE streaming); presets for OpenAI, OpenRouter, and local Ollama; any OpenAI-compatible endpoint works too |
 | **Prompt Lab** | Prompt versioning, `{{variable}}` templates, side-by-side comparison of versions on identical inputs |
 | **Structured Output Validator** | Paste a JSON Schema + model output (or ask the model to produce it) and get field-level errors: missing, type, enum, range, pattern, unexpected fields |
-| **Benchmark Suite** | 108 original, reproducible cases across reasoning, extraction, structured output, multilingual, instruction following, and edge cases; programmatic checkers + clearly-flagged manual-review cases |
+| **Benchmark Suite** | 108 original, reproducible cases across reasoning, extraction, structured output, multilingual, instruction following, and edge cases; programmatic checkers + clearly-flagged manual-review cases; import your own cases (JSON) and A/B-compare two models |
 | **Performance Dashboard** | Pass rate, success rate, latency p50/p95, TTFT, tokens, per-category bars, error taxonomy |
 | **Failure Analysis & Reports** | Filterable failures with prompts/outputs/checks; export Markdown / JSON / CSV reports with environment, model, parameters, benchmark version, and reproduction steps — ready to attach to a developer-feedback issue. Reports are never sent automatically. |
 | **UI** | English / 简体中文， dark / light themes, responsive for desktop, tablet, and phone, keyboard shortcut (Ctrl/Cmd+Enter to run) |
@@ -109,8 +109,7 @@ Unit tests cover schema validation, templates, checkers, benchmark-suite integri
 
 - Live Grok verification report once credits are available
 - Responses API mode alongside chat completions
-- Run-to-run comparison (two models / two parameter sets)
-- Import custom benchmark cases (JSON)
+- Run-to-run comparison across parameter sets
 - More structured-output schema features
 
 ## Contributing

@@ -22,7 +22,12 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/api/chat/completions" && req.method === "POST") {
     const chunks = [];
-    for await (const c of req) chunks.push(c);
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 1024 * 1024) { res.writeHead(413, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "Request body too large (max 1 MB)." })); }
+      chunks.push(c);
+    }
     const auth = envKey ? `Bearer ${envKey}` : req.headers.authorization;
     if (!auth) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "No API key: set XAI_API_KEY or enter one in the UI." })); }
     try {
@@ -30,6 +35,7 @@ const server = createServer(async (req, res) => {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: auth },
         body: Buffer.concat(chunks),
+        signal: AbortSignal.timeout(120000),
       });
       res.writeHead(up.status, { "Content-Type": up.headers.get("content-type") || "application/json" });
       if (up.body) { for await (const c of up.body) res.write(c); }

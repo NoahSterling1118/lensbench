@@ -108,3 +108,32 @@ test("XSS: report/markdown keeps raw text, UI escapes (escape helper contract)",
   const md = LB.reportMarkdown({ generatedAt:"t", mode:"demo", model:"m", temperature:0, maxTokens:1, benchmarkVersion:"1" }, runs);
   assert.ok(md.includes("```text")); // fenced, not rendered as HTML by LensBench itself
 });
+
+test("provider presets", () => {
+  assert.strictEqual(LB.PROVIDERS.grok.endpoint, "https://api.x.ai/v1");
+  assert.strictEqual(LB.PROVIDERS.demo.needsKey, false);
+  assert.strictEqual(LB.PROVIDERS.ollama.needsKey, false);
+  for (const k of Object.keys(LB.PROVIDERS)) assert.ok(LB.PROVIDERS[k].label, k);
+});
+
+test("custom case import validation", () => {
+  const ok = LB.validateCustomCases([{ prompt: "Say hi", check: { type: "exact", expected: "hi" } }]);
+  assert.strictEqual(ok.ok, true);
+  assert.strictEqual(ok.cases[0].category, "custom");
+  const bad = LB.validateCustomCases([{ prompt: "", check: { type: "nope" } }, { check: { type: "exact" } }, "x"]);
+  assert.strictEqual(bad.cases.length, 0);
+  assert.ok(bad.errors.length >= 2);
+  assert.strictEqual(LB.validateCustomCases("nope").ok, false);
+  assert.strictEqual(LB.validateCustomCases({ cases: [{ id: "a", prompt: "p", check: { type: "manual", rubric: "r" } }] }).cases[0].id, "a");
+});
+
+test("A/B comparison deltas", () => {
+  const a = LB.summarizeRuns([{ category: "x", pass: true, latencyMs: 100, ttftMs: 10, usage: null },
+                              { category: "x", pass: false, latencyMs: 200, ttftMs: 20, usage: null }]);
+  const b = LB.summarizeRuns([{ category: "x", pass: true, latencyMs: 80, ttftMs: 8, usage: null },
+                              { category: "x", pass: true, latencyMs: 120, ttftMs: 12, usage: null }]);
+  const cmp = LB.compareSummaries(a, b);
+  assert.strictEqual(cmp.passRateDelta, 0.5);
+  assert.ok(cmp.latencyP50Delta < 0);
+  assert.strictEqual(cmp.byCategory[0].delta, 0.5);
+});

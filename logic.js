@@ -263,7 +263,57 @@
       p.slice(0, 160);
   }
 
-  var api = {
+
+  // ---------- Provider presets (public OpenAI-compatible endpoints) ----------
+  var PROVIDERS = {
+    demo:       { label: "Demo (simulated, no key)", endpoint: "", model: "demo-simulator", needsKey: false },
+    grok:       { label: "Grok API (xAI)", endpoint: "https://api.x.ai/v1", model: "grok-4.7", needsKey: true },
+    openai:     { label: "OpenAI", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini", needsKey: true },
+    openrouter: { label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", needsKey: true },
+    ollama:     { label: "Ollama (local)", endpoint: "http://127.0.0.1:11434/v1", model: "llama3.1", needsKey: false },
+    custom:     { label: "Custom OpenAI-compatible", endpoint: "", model: "", needsKey: true }
+  };
+
+  // ---------- Custom benchmark case import ----------
+  var CHECK_TYPES = ["exact","contains","notContains","regex","numeric","jsonSchema","wordCount","manual"];
+  function validateCustomCases(input) {
+    var list = Array.isArray(input) ? input : (input && input.cases);
+    if (!Array.isArray(list)) return { ok: false, errors: ["expected a JSON array of cases (or {cases:[...]})"], cases: [] };
+    var errors = [], cases = [], seen = {};
+    list.slice(0, 500).forEach(function (c, i) {
+      var where = "case[" + i + "]";
+      if (!c || typeof c.prompt !== "string" || !c.prompt.trim()) { errors.push(where + ": prompt (string) required"); return; }
+      if (!c.check || CHECK_TYPES.indexOf(c.check.type) < 0) { errors.push(where + ": check.type must be one of " + CHECK_TYPES.join("/")); return; }
+      if (c.check.type === "regex") { try { new RegExp(c.check.pattern); } catch (e) { errors.push(where + ": invalid regex"); return; } }
+      var id = typeof c.id === "string" && c.id ? c.id : "custom-" + (i + 1);
+      if (seen[id]) id = id + "-" + (i + 1);
+      seen[id] = 1;
+      cases.push({ id: id, category: typeof c.category === "string" && c.category ? c.category : "custom",
+        prompt: c.prompt.slice(0, 8000), check: c.check });
+    });
+    return { ok: errors.length === 0 && cases.length > 0, errors: errors, cases: cases };
+  }
+
+  // ---------- A/B comparison ----------
+  function compareSummaries(a, b) {
+    function delta(x, y) { return (x === null || x === undefined || y === null || y === undefined) ? null : y - x; }
+    var cats = {};
+    [a, b].forEach(function (s) { Object.keys(s.byCategory || {}).forEach(function (c) { cats[c] = 1; }); });
+    return {
+      passRateDelta: delta(a.passRate, b.passRate),
+      successRateDelta: delta(a.successRate, b.successRate),
+      latencyP50Delta: delta(a.latency && a.latency.p50, b.latency && b.latency.p50),
+      ttftP50Delta: delta(a.ttft && a.ttft.p50, b.ttft && b.ttft.p50),
+      byCategory: Object.keys(cats).sort().map(function (c) {
+        var ca = a.byCategory[c], cb = b.byCategory[c];
+        var ra = ca && ca.scored ? ca.passed / ca.scored : null;
+        var rb = cb && cb.scored ? cb.passed / cb.scored : null;
+        return { category: c, a: ra, b: rb, delta: delta(ra, rb) };
+      })
+    };
+  }
+
+  var api = { PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
     validateSchema: validateSchema, extractJSON: extractJSON, validateStructuredOutput: validateStructuredOutput,
     renderTemplate: renderTemplate, templateVariables: templateVariables,
     checkCase: checkCase, summarizeRuns: summarizeRuns, percentile: percentile,
