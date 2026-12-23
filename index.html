@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LensBench — AI evaluation &amp; developer playground</title>
+<meta name="description" content="Open-source AI evaluation and developer playground for reproducible model testing, structured output validation, and performance analysis. Free offline demo; bring your own API key for real models.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='42' cy='42' r='30' fill='none' stroke='%236366f1' stroke-width='11'/%3E%3Cline x1='64' y1='64' x2='90' y2='90' stroke='%2306b6d4' stroke-width='13' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◎</span>
+    <div><strong>LensBench</strong><small data-i18n="tagline">AI evaluation &amp; developer playground</small></div>
+  </div>
+  <div class="actions">
+    <span id="modeBadge" class="badge demo">DEMO · SIMULATED</span>
+    <button id="langBtn" class="pill" type="button">中文</button>
+    <button id="themeBtn" class="pill" type="button" aria-label="Toggle theme">☀️</button>
+    <a class="pill link" href="https://github.com/NoahSterling1118/lensbench" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="panel settings">
+    <h2 data-i18n="connection">Connection</h2>
+    <label><span data-i18n="mode">Mode</span>
+      <select id="mode">
+        <option value="demo">Demo (simulated, no key)</option>
+        <option value="grok">Grok API (api.x.ai)</option>
+        <option value="custom">Custom OpenAI-compatible</option>
+      </select></label>
+    <label id="endpointWrap" hidden><span data-i18n="endpoint">Endpoint base URL</span>
+      <input id="endpoint" type="url" value="https://api.x.ai/v1" spellcheck="false"></label>
+    <label id="keyWrap" hidden><span data-i18n="apiKey">API key (memory only, never stored)</span>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="xai-…"></label>
+    <label><span data-i18n="model">Model</span>
+      <input id="model" list="models" value="grok-4.7" spellcheck="false">
+      <datalist id="models">
+        <option value="grok-4.7"></option><option value="grok-4.6"></option><option value="grok-4.5"></option>
+        <option value="grok-4.3"></option><option value="grok-4.20-0309-reasoning"></option>
+        <option value="grok-4.20-0309-non-reasoning"></option>
+      </datalist></label>
+    <div class="row">
+      <label><span data-i18n="temperature">Temperature</span><input id="temperature" type="number" min="0" max="2" step="0.1" value="0"></label>
+      <label><span data-i18n="maxTokens">Max tokens</span><input id="maxTokens" type="number" min="1" max="128000" step="1" value="1024"></label>
+    </div>
+    <label class="check"><input id="stream" type="checkbox" checked> <span data-i18n="streaming">Streaming</span></label>
+    <p class="note" data-i18n="keyNote">Your key stays in this tab's memory only — never saved, logged, or sent anywhere except the endpoint you choose. API usage may cost money; check your provider's pricing.</p>
+    <p class="note" data-i18n="demoNote">Demo mode uses local simulated responses, clearly labelled. Simulated results never count as real model scores.</p>
+  </aside>
+
+  <main>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="playground" data-i18n="tabPlayground">Playground</button>
+      <button class="tab" data-tab="promptlab" data-i18n="tabPromptLab">Prompt Lab</button>
+      <button class="tab" data-tab="validator" data-i18n="tabValidator">Validator</button>
+      <button class="tab" data-tab="benchmark" data-i18n="tabBenchmark">Benchmark</button>
+      <button class="tab" data-tab="dashboard" data-i18n="tabDashboard">Dashboard</button>
+      <button class="tab" data-tab="reports" data-i18n="tabReports">Failures &amp; Reports</button>
+    </nav>
+
+    <section id="tab-playground" class="tabpage active">
+      <div class="panel">
+        <label><span data-i18n="systemPrompt">System prompt (optional)</span>
+          <textarea id="systemPrompt" rows="2" placeholder="You are a helpful assistant."></textarea></label>
+        <label><span data-i18n="userPrompt">Prompt</span>
+          <textarea id="userPrompt" rows="5">Explain in two sentences why reproducible evaluation matters for AI developers.</textarea></label>
+        <div class="btnrow">
+          <button id="runBtn" class="primary" data-i18n="run">Run</button>
+          <button id="cancelBtn" class="ghost" disabled data-i18n="cancel">Cancel</button>
+          <button id="exportRunBtn" class="ghost" disabled data-i18n="exportJson">Export JSON</button>
+          <span id="runMeta" class="meta"></span>
+        </div>
+        <div id="runError" class="error" hidden></div>
+        <output id="runOutput" class="output" aria-live="polite"></output>
+      </div>
+    </section>
+
+    <section id="tab-promptlab" class="tabpage">
+      <div class="panel">
+        <p class="note" data-i18n="promptLabNote">Version your prompts, use {{variables}}, and compare two versions on the same inputs. Versions are stored in your browser (prompts only, never keys).</p>
+        <div class="row">
+          <label><span data-i18n="promptName">Prompt name</span><input id="plName" value="summarize"></label>
+          <label><span data-i18n="version">Version</span><select id="plVersions"></select></label>
+        </div>
+        <label><span data-i18n="template">Template</span>
+          <textarea id="plTemplate" rows="4">Summarize the following text in {{style}} style, in at most {{sentences}} sentences:
+
+{{text}}</textarea></label>
+        <div id="plVars"></div>
+        <div class="btnrow">
+          <button id="plSave" class="primary" data-i18n="saveVersion">Save as new version</button>
+          <button id="plRun" class="ghost" data-i18n="runCurrent">Run current</button>
+          <button id="plCompare" class="ghost" data-i18n="comparePrev">Compare with previous version</button>
+        </div>
+        <div class="compare">
+          <div><h3 id="plOutALabel">A</h3><output id="plOutA" class="output"></output></div>
+          <div><h3 id="plOutBLabel">B</h3><output id="plOutB" class="output"></output></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-validator" class="tabpage">
+      <div class="panel">
+        <div class="row">
+          <label><span data-i18n="schema">JSON Schema</span>
+            <textarea id="valSchema" rows="9" spellcheck="false">{
+  "type": "object",
+  "required": ["sentiment", "confidence"],
+  "properties": {
+    "sentiment": {"enum": ["positive", "negative", "neutral"]},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+  },
+  "additionalProperties": false
+}</textarea></label>
+          <label><span data-i18n="modelOutput">Model output to validate</span>
+            <textarea id="valOutput" rows="9" spellcheck="false">{"sentiment": "positive", "confidence": 0.92}</textarea></label>
+        </div>
+        <div class="btnrow">
+          <button id="valBtn" class="primary" data-i18n="validate">Validate</button>
+          <button id="valAskBtn" class="ghost" data-i18n="askModel">Ask model to produce it, then validate</button>
+        </div>
+        <output id="valResult" class="output"></output>
+      </div>
+    </section>
+
+    <section id="tab-benchmark" class="tabpage">
+      <div class="panel">
+        <p class="note"><span data-i18n="benchNote">Original 108-case suite v</span><span id="benchVersion"></span><span data-i18n="benchNote2"> — reasoning, extraction, structured output, multilingual, instruction following, edge cases. Programmatic checks score automatically; manual cases are flagged for human review.</span></p>
+        <div id="benchCats" class="chips"></div>
+        <div class="btnrow">
+          <button id="benchRun" class="primary" data-i18n="runBenchmark">Run benchmark</button>
+          <button id="benchCancel" class="ghost" disabled data-i18n="cancel">Cancel</button>
+          <span id="benchProgress" class="meta"></span>
+        </div>
+        <div class="progress"><div id="benchBar"></div></div>
+        <div id="benchSummary" class="stats"></div>
+        <div class="tablewrap"><table id="benchTable">
+          <thead><tr><th>Case</th><th>Category</th><th>Result</th><th>Latency</th><th>Detail</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <section id="tab-dashboard" class="tabpage">
+      <div class="panel">
+        <h2 data-i18n="dashTitle">Performance dashboard</h2>
+        <p class="note" data-i18n="dashNote">From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.</p>
+        <div id="dashStats" class="stats"></div>
+        <h3 data-i18n="byCategory">Pass rate by category</h3>
+        <div id="dashCats"></div>
+        <h3 data-i18n="errorKinds">Error categories</h3>
+        <div id="dashErrors" class="note">—</div>
+      </div>
+    </section>
+
+    <section id="tab-reports" class="tabpage">
+      <div class="panel">
+        <h2 data-i18n="reportsTitle">Failure analysis &amp; feedback reports</h2>
+        <div class="btnrow">
+          <label class="inline"><span data-i18n="filter">Filter</span>
+            <select id="failFilter"><option value="all">All failures</option><option value="failed">Failed checks</option><option value="error">Request errors</option><option value="manual">Manual review</option></select></label>
+          <button id="dlMd" class="ghost">Markdown</button>
+          <button id="dlJson" class="ghost">JSON</button>
+          <button id="dlCsv" class="ghost">CSV</button>
+        </div>
+        <p class="note" data-i18n="reportsNote">Reports include environment, model, parameters, benchmark version, failures and reproduction steps — ready to attach to a developer feedback issue. LensBench never sends reports anywhere automatically.</p>
+        <div id="failList"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer>
+  <p>LensBench · <span data-i18n="footer">Open source (MIT). Not affiliated with xAI or Grok.</span>
+  <a href="https://github.com/NoahSterling1118/lensbench" target="_blank" rel="noopener">GitHub</a></p>
+</footer>
+
+<script src="logic.js"></script>
+<script src="benchmarks.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

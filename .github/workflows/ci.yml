@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Unit tests
+        run: node --test tests/logic.test.js
+      - name: Integration tests (local proxy vs mock upstream)
+        run: node --test tests/integration.test.mjs
+      - name: Secret scan (basic)
+        run: |
+          if grep -rInE '(xai|sk)-[A-Za-z0-9]{20,}' --exclude-dir=.git . ; then
+            echo "Possible secret found"; exit 1
+          fi
+          echo "No secrets found"
