@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 — 2026-12-23
+
+- Evidence & citation evaluation: frozen original corpus, claim-level
+  citation recall/precision, fabricated-citation and unsupported-claim
+  detection (deterministic keyword entailment over the snapshot, documented
+  as distinct from NLI/LLM judging)
+- Evaluation Science V2: cluster-aware bootstrap CIs (case-level resampling,
+  seeded/deterministic), case-level vs run-level accuracy, pass@k unbiased
+  estimator, paired comparison with bootstrap CI, calibration (Brier/ECE)
+  from self-reported confidence only
+- Experiment manifest (provider/model/endpoint/params/seed/dataset
+  fingerprint/evaluator version) + manifest diff for drift detection
+- Developer CLI (`node cli.mjs run|tools|citations|compare`): headless
+  evaluation, JSON config, Markdown/JSON/CSV reports, CI threshold gate
+- Agent trajectory checker (sequence completion, forbidden/duplicate calls,
+  efficiency) for simulated multi-step tasks
+- Tests: 26/26 + CLI smoke in CI
+
 ## 1.2.0 — 2026-12-23
 
 - Responses API mode (official shapes: `store:false`, typed output items,

@@ -105,6 +105,16 @@ Unit tests cover schema validation, templates, checkers, benchmark-suite integri
 - Manual-review cases need a human verdict; LensBench flags them but doesn't fake a score.
 - Prompt Lab versions are stored in `localStorage` (prompts only). API keys are never stored anywhere.
 
+## CLI
+
+```bash
+node cli.mjs run --categories security --repeats 3 --format json --out report.json
+node cli.mjs tools            # simulated tool-calling suite
+node cli.mjs citations        # frozen-corpus citation suite
+node cli.mjs compare a.json b.json   # paired comparison + manifest diff
+node cli.mjs run --mode live --model grok-4.7 --threshold 0.5   # CI gate (key via LENSBENCH_API_KEY)
+```
+
 ## Roadmap
 
 - Live Grok verification report once credits are available

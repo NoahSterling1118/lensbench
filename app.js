@@ -18,7 +18,7 @@
       runBenchmark:"Run benchmark", dashTitle:"Performance dashboard", dashNote:"From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.",
       byCategory:"Pass rate by category", errorKinds:"Error categories", reportsTitle:"Failure analysis & feedback reports", filter:"Filter",
       reportsNote:"Reports include environment, model, parameters, benchmark version, failures and reproduction steps — ready to attach to a developer feedback issue. LensBench never sends reports anywhere automatically.",
-      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)", apiStyle:"API style", timeout:"Timeout (seconds)", repeats:"Repeats per case (pass^k reliability)", seed:"Seed (recorded in report)", runTools:"Run tool-calling suite (12 simulated tools)" },
+      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)", apiStyle:"API style", timeout:"Timeout (seconds)", repeats:"Repeats per case (pass^k reliability)", seed:"Seed (recorded in report)", runTools:"Run tool-calling suite (12 simulated tools)", runCitations:"Run citation suite (frozen corpus)" },
     zh: { tagline:"AI 评测与开发者实验场", connection:"连接设置", mode:"模式", endpoint:"接口地址",
       apiKey:"API 密钥（仅存内存，永不保存）", model:"模型", temperature:"温度", maxTokens:"最大 token", streaming:"流式输出",
       keyNote:"密钥仅保存在本标签页内存中——不保存、不记日志，只发送到你选择的接口。API 使用可能产生费用，请查看服务商定价。",
@@ -32,7 +32,7 @@
       runBenchmark:"运行基准测试", dashTitle:"性能面板", dashNote:"来自本标签页最近一次基准测试。服务商未报告的指标显示 N/A——绝不编造。",
       byCategory:"各类别通过率", errorKinds:"错误类别", reportsTitle:"失败分析与反馈报告", filter:"筛选",
       reportsNote:"报告包含环境、模型、参数、测试集版本、失败案例与复现步骤，可直接附到开发者反馈中。LensBench 绝不自动发送报告。",
-      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）", apiStyle:"API 风格", timeout:"超时（秒）", repeats:"每案例重复次数（pass^k 可靠性）", seed:"随机种子（记入报告）", runTools:"运行工具调用套件（12 个模拟工具）" }
+      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）", apiStyle:"API 风格", timeout:"超时（秒）", repeats:"每案例重复次数（pass^k 可靠性）", seed:"随机种子（记入报告）", runTools:"运行工具调用套件（12 个模拟工具）", runCitations:"运行引用评测套件（冻结语料）" }
   };
   var lang = localStorage.getItem("lb-lang") || "en";
   var theme = localStorage.getItem("lb-theme") || "dark";
@@ -373,6 +373,10 @@
       [s.passCI ? (s.passCI.low * 100).toFixed(0) + "–" + (s.passCI.high * 100).toFixed(0) + "%" : "N/A", "Pass rate 95% CI (Wilson)"],
       [s.passAllRepeats ? (s.passAllRepeats.value * 100).toFixed(0) + "%" : "N/A", "pass^k (all repeats)"],
       [costCard(s, meta), "Est. cost (documented prices)"],
+      [s.bootstrapCI ? (s.bootstrapCI.low * 100).toFixed(0) + "–" + (s.bootstrapCI.high * 100).toFixed(0) + "%" : "N/A", "Bootstrap 95% CI (cluster)"],
+      [s.passAtK ? (s.passAtK.value * 100).toFixed(0) + "%" : "N/A", "pass@3"],
+      [s.caseLevel ? (s.caseLevel.value * 100).toFixed(1) + "%" : "N/A", "Case-level accuracy"],
+      [s.calibration ? s.calibration.brier.toFixed(3) : "N/A", "Brier (self-reported conf.)"],
       [meta && meta.mode === "demo" ? "DEMO" : (meta ? meta.model : "—"), "Model / mode"]
     ].map(function (x) { return '<div class="stat"><b>' + esc(x[0]) + "</b><span>" + esc(x[1]) + "</span></div>"; }).join("");
   }
@@ -510,7 +514,7 @@
             var check = LB.checkCase(c, r.text);
             runs.push({ caseId: c.id, category: c.category, prompt: c.prompt, output: r.text, pass: check.pass,
               detail: check.detail, latencyMs: Math.round(r.latencyMs),
-              ttftMs: r.ttftMs === null ? null : Math.round(r.ttftMs), usage: r.usage, model: r.model, mode: r.mode, error: null });
+              ttftMs: r.ttftMs === null ? null : Math.round(r.ttftMs), usage: r.usage, model: r.model, mode: r.mode, error: null, confidence: LB.extractConfidence(r.text) });
           })
           .catch(function (e) {
             runs.push({ caseId: c.id, category: c.category, prompt: c.prompt, output: "", pass: null, detail: "",
@@ -575,10 +579,43 @@
     })();
   });
 
+  $("citeRun").addEventListener("click", function () {
+    var s = settings();
+    $("citeRun").disabled = true;
+    var results = [], i = 0;
+    $("toolResult").innerHTML = '<p class="note">Running citation suite…</p>';
+    (function step() {
+      if (i >= BENCH.CITATION_CASES.length) {
+        $("citeRun").disabled = false;
+        var passed = results.filter(function (r) { return r.pass; }).length;
+        var meanRecall = results.reduce(function (a, r) { return a + r.recall; }, 0) / results.length;
+        var meanPrec = results.reduce(function (a, r) { return a + r.precision; }, 0) / results.length;
+        $("toolResult").innerHTML = "<h3>Citations: " + passed + "/" + results.length +
+          " · mean recall " + meanRecall.toFixed(2) + " · mean precision " + meanPrec.toFixed(2) +
+          (s.mode === "demo" ? " · DEMO simulated" : "") + "</h3>" +
+          results.map(function (r) {
+            return '<div class="bar-row"><span>' + esc(r.id) + '</span><span>' + esc(r.detail) +
+              '</span><span>' + (r.pass ? "PASS" : "FAIL") + "</span></div>";
+          }).join("");
+        return;
+      }
+      var c = BENCH.CITATION_CASES[i++];
+      var p = s.mode === "demo"
+        ? Promise.resolve({ text: LB.demoCitationAnswer(c) })
+        : callModel([{ role: "user", content: c.prompt }], {});
+      p.then(function (r) {
+          var chk = LB.evaluateCitations(c, r.text);
+          results.push({ id: c.id, pass: chk.pass, detail: chk.detail, recall: chk.recall, precision: chk.precision });
+        })
+        .catch(function (e) { results.push({ id: c.id, pass: false, detail: "error: " + e.message, recall: 0, precision: 0 }); })
+        .finally(step);
+    })();
+  });
+
   // ---- Report downloads ----
   function needRuns() { if (!benchRuns.length) { alert("Run the benchmark first."); return false; } return true; }
   $("dlMd").addEventListener("click", function () { if (needRuns()) download("lensbench-report.md", LB.reportMarkdown(benchMeta, benchRuns), "text/markdown"); });
-  $("dlJson").addEventListener("click", function () { if (needRuns()) download("lensbench-report.json", JSON.stringify({ meta: benchMeta, summary: LB.summarizeRuns(benchRuns), runs: benchRuns }, null, 2), "application/json"); });
+  $("dlJson").addEventListener("click", function () { if (needRuns()) download("lensbench-report.json", JSON.stringify({ meta: benchMeta, manifest: LB.buildManifest(benchMeta, BENCH.CASES), summary: LB.summarizeRuns(benchRuns), runs: benchRuns }, null, 2), "application/json"); });
   $("dlCsv").addEventListener("click", function () { if (needRuns()) download("lensbench-runs.csv", LB.runsToCSV(benchRuns), "text/csv"); });
 
   // ---- Header controls ----

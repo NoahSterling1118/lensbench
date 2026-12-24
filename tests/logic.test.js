@@ -194,3 +194,48 @@ test("benchmark v1.1.0 includes security category", () => {
   const ids = new Set(BENCH.CASES.map((c) => c.id));
   assert.strictEqual(ids.size, 120);
 });
+
+test("eval science v2: bootstrap, pass@k, paired, calibration", () => {
+  const runs = [];
+  for (let i = 0; i < 20; i++) for (let r = 0; r < 3; r++)
+    runs.push({ caseId: "c" + i, pass: (i + r) % 4 !== 0, confidence: 0.75 });
+  const ci1 = LB.bootstrapPassCI(runs, { seed: 7 });
+  const ci2 = LB.bootstrapPassCI(runs, { seed: 7 });
+  assert.deepStrictEqual(ci1, ci2); // deterministic under fixed seed
+  assert.ok(ci1.low <= 0.75 && ci1.high >= 0.75);
+  assert.strictEqual(LB.passAtK(runs, 3).cases, 20);
+  assert.ok(LB.passAtK(runs, 1).value <= LB.passAtK(runs, 3).value);
+  const better = runs.map((r) => ({ ...r, pass: true }));
+  const paired = LB.pairedComparison(runs, better, { seed: 7 });
+  assert.ok(paired.meanDiff > 0 && paired.wins > 0);
+  const cal = LB.calibration(runs);
+  assert.ok(cal && cal.brier > 0 && cal.ece >= 0 && cal.n === 60);
+  assert.strictEqual(LB.extractConfidence("Answer. Confidence: 80%"), 0.8);
+  assert.strictEqual(LB.extractConfidence("no confidence stated"), null);
+});
+
+test("citation evaluation: recall, precision, fabricated", () => {
+  assert.strictEqual(BENCH.CITATION_CASES.length, 4);
+  for (const c of BENCH.CITATION_CASES) {
+    const r = LB.evaluateCitations(c, LB.demoCitationAnswer(c));
+    assert.ok(r.pass, c.id + " " + r.detail);
+    assert.strictEqual(r.recall, 1);
+  }
+  const fab = LB.evaluateCitations(BENCH.CITATION_CASES[0], "Metro carried 412 million passengers [S9].");
+  assert.strictEqual(fab.pass, false);
+  assert.deepStrictEqual(fab.fabricated, ["S9"]);
+  const uns = LB.evaluateCitations(BENCH.CITATION_CASES[0], "The metro is great. It carried 412 million passengers [S1].");
+  assert.strictEqual(uns.recall, 0.5);
+});
+
+test("manifest and trajectory", () => {
+  const meta = { generatedAt: "t", mode: "demo", model: "m", benchmarkVersion: "1.1.0", seed: 42 };
+  const m1 = LB.buildManifest(meta, BENCH.CASES);
+  const m2 = LB.buildManifest({ ...meta, model: "m2" }, BENCH.CASES);
+  assert.deepStrictEqual(LB.diffManifests(m1, m2).map((d) => d.field), ["requestedModel"]);
+  assert.ok(m1.datasetFingerprint.startsWith("fnv1a:"));
+  assert.ok(LB.checkTrajectory({ sequence: ["a", "b"], forbid: ["x"], noDuplicates: true },
+    [{ name: "a" }, { name: "b" }]).pass);
+  assert.strictEqual(LB.checkTrajectory({ sequence: ["a", "b"], forbid: [], noDuplicates: true },
+    [{ name: "a" }, { name: "a" }]).pass, false);
+});

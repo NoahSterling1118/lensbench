@@ -165,6 +165,10 @@
       tokens: tokens.reported ? tokens : null,
       passCI: wilsonInterval(passed.length, scored.length),
       passAllRepeats: passAllRepeats(runs),
+      bootstrapCI: bootstrapPassCI(runs),
+      caseLevel: caseLevelAccuracy(runs),
+      passAtK: passAtK(runs, 3),
+      calibration: calibration(runs),
       byCategory: byCategory, errorKinds: errorKinds
     };
   }
@@ -450,7 +454,246 @@
     return [];
   }
 
-  var api = { wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
+
+  // ---------- Evaluation Science V2 ----------
+  // Deterministic seeded RNG (mulberry32) so bootstrap CIs are reproducible.
+  function seededRng(seed) {
+    var a = (seed >>> 0) || 1;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  // Cluster-aware bootstrap: resample CASES (clusters), keeping all repeats of a
+  // case together, because repeats of the same case are correlated. Resampling
+  // individual runs would understate uncertainty.
+  function bootstrapPassCI(runs, opts) {
+    opts = opts || {};
+    var byCase = {};
+    runs.forEach(function (r) {
+      if (r.pass !== true && r.pass !== false) return;
+      (byCase[r.caseId] = byCase[r.caseId] || []).push(r.pass ? 1 : 0);
+    });
+    var ids = Object.keys(byCase);
+    if (ids.length < 2) return null;
+    var rng = seededRng(opts.seed == null ? 42 : opts.seed);
+    var B = opts.iterations || 2000, estimates = [];
+    for (var b = 0; b < B; b++) {
+      var sum = 0, n = 0;
+      for (var i = 0; i < ids.length; i++) {
+        var cluster = byCase[ids[Math.floor(rng() * ids.length)]];
+        cluster.forEach(function (v) { sum += v; n++; });
+      }
+      estimates.push(sum / n);
+    }
+    estimates.sort(function (x, y) { return x - y; });
+    return { low: estimates[Math.floor(0.025 * B)], high: estimates[Math.min(B - 1, Math.floor(0.975 * B))],
+             cases: ids.length, iterations: B, method: "cluster bootstrap (case-level resampling)" };
+  }
+  // Case-level accuracy (mean of per-case pass rates) vs run-level (pooled).
+  function caseLevelAccuracy(runs) {
+    var byCase = {};
+    runs.forEach(function (r) {
+      if (r.pass !== true && r.pass !== false) return;
+      byCase[r.caseId] = byCase[r.caseId] || { n: 0, passed: 0 };
+      byCase[r.caseId].n++; if (r.pass) byCase[r.caseId].passed++;
+    });
+    var ids = Object.keys(byCase);
+    if (!ids.length) return null;
+    var mean = ids.reduce(function (acc, id) { return acc + byCase[id].passed / byCase[id].n; }, 0) / ids.length;
+    return { value: mean, cases: ids.length };
+  }
+  // pass@k unbiased estimator (Chen et al., HumanEval): 1 - C(n-c,k)/C(n,k).
+  function passAtK(runs, k) {
+    var byCase = {};
+    runs.forEach(function (r) {
+      if (r.pass !== true && r.pass !== false) return;
+      byCase[r.caseId] = byCase[r.caseId] || { n: 0, c: 0 };
+      byCase[r.caseId].n++; if (r.pass) byCase[r.caseId].c++;
+    });
+    var ids = Object.keys(byCase).filter(function (id) { return byCase[id].n >= k; });
+    if (!ids.length) return null;
+    function logComb(n, kk) {
+      if (kk < 0 || kk > n) return -Infinity;
+      var v = 0;
+      for (var i = 1; i <= kk; i++) v += Math.log(n - kk + i) - Math.log(i);
+      return v;
+    }
+    var mean = ids.reduce(function (acc, id) {
+      var n = byCase[id].n, c = byCase[id].c;
+      return acc + (n - c < k ? 1 : 1 - Math.exp(logComb(n - c, k) - logComb(n, k)));
+    }, 0) / ids.length;
+    return { value: mean, k: k, cases: ids.length };
+  }
+  // Paired comparison on shared cases: per-case pass-rate difference with
+  // cluster bootstrap CI. Pairing removes case-difficulty variance.
+  function pairedComparison(runsA, runsB, opts) {
+    opts = opts || {};
+    function perCase(runs) {
+      var m = {};
+      runs.forEach(function (r) {
+        if (r.pass !== true && r.pass !== false) return;
+        m[r.caseId] = m[r.caseId] || { n: 0, passed: 0 };
+        m[r.caseId].n++; if (r.pass) m[r.caseId].passed++;
+      });
+      return m;
+    }
+    var a = perCase(runsA), b = perCase(runsB);
+    var ids = Object.keys(a).filter(function (id) { return b[id]; });
+    if (ids.length < 2) return null;
+    var diffs = ids.map(function (id) { return b[id].passed / b[id].n - a[id].passed / a[id].n; });
+    var mean = diffs.reduce(function (x, y) { return x + y; }, 0) / diffs.length;
+    var rng = seededRng(opts.seed == null ? 42 : opts.seed);
+    var B = opts.iterations || 2000, estimates = [];
+    for (var i = 0; i < B; i++) {
+      var sum = 0;
+      for (var j = 0; j < diffs.length; j++) sum += diffs[Math.floor(rng() * diffs.length)];
+      estimates.push(sum / diffs.length);
+    }
+    estimates.sort(function (x, y) { return x - y; });
+    var wins = diffs.filter(function (d) { return d > 0; }).length;
+    var losses = diffs.filter(function (d) { return d < 0; }).length;
+    return { meanDiff: mean, low: estimates[Math.floor(0.025 * B)],
+             high: estimates[Math.min(B - 1, Math.floor(0.975 * B))],
+             cases: ids.length, wins: wins, losses: losses, ties: ids.length - wins - losses,
+             significant: estimates[Math.floor(0.025 * B)] > 0 || estimates[Math.min(B - 1, Math.floor(0.975 * B))] < 0 };
+  }
+  // Calibration from SELF-REPORTED confidence (not true probability):
+  // Brier score + ECE over 10 bins. Only computed when confidence was stated.
+  function calibration(runs) {
+    var pts = runs.filter(function (r) {
+      return (r.pass === true || r.pass === false) && typeof r.confidence === "number";
+    }).map(function (r) { return { conf: Math.min(1, Math.max(0, r.confidence)), correct: r.pass ? 1 : 0 }; });
+    if (pts.length < 5) return null;
+    var brier = pts.reduce(function (acc, p) { return acc + Math.pow(p.conf - p.correct, 2); }, 0) / pts.length;
+    var bins = [];
+    for (var i = 0; i < 10; i++) bins.push({ n: 0, conf: 0, correct: 0 });
+    pts.forEach(function (p) {
+      var idx = Math.min(9, Math.floor(p.conf * 10));
+      bins[idx].n++; bins[idx].conf += p.conf; bins[idx].correct += p.correct;
+    });
+    var ece = 0;
+    var curve = bins.map(function (bin, i) {
+      if (!bin.n) return { bin: i / 10, n: 0, meanConf: null, accuracy: null };
+      var mc = bin.conf / bin.n, acc = bin.correct / bin.n;
+      ece += (bin.n / pts.length) * Math.abs(mc - acc);
+      return { bin: i / 10, n: bin.n, meanConf: mc, accuracy: acc };
+    });
+    return { n: pts.length, brier: brier, ece: ece, curve: curve,
+             note: "self-reported confidence; not a true probability" };
+  }
+  function extractConfidence(text) {
+    var m = String(text || "").match(/confidence[:\s]*(\d{1,3})\s*%/i) || String(text || "").match(/(\d{1,3})\s*%\s*confiden/i);
+    return m ? Math.min(100, parseInt(m[1], 10)) / 100 : null;
+  }
+
+  // ---------- Evidence & citation evaluation ----------
+  // Frozen original corpus; each source carries a date for freshness checks.
+  // Support judgement here is deterministic keyword entailment over the frozen
+  // snapshot (transparent and reproducible) — NOT an NLI/LLM judge. It measures
+  // citation discipline against known ground truth, not open-web truth.
+  function splitStatements(text) {
+    return String(text || "").split(/(?<=[.!?。])\s+/).map(function (t) { return t.trim(); }).filter(Boolean);
+  }
+  function extractCitations(statement) {
+    var out = [], m, re = /\[(S\d+)\]/g;
+    while ((m = re.exec(statement))) out.push(m[1]);
+    return out;
+  }
+  function evaluateCitations(testCase, answer) {
+    var sources = {};
+    (testCase.sources || []).forEach(function (src) { sources[src.id] = src; });
+    var statements = splitStatements(answer).filter(function (st) { return st.replace(/\[(S\d+)\]/g, "").trim().length > 3; });
+    if (!statements.length) return { pass: false, detail: "empty answer", recall: 0, precision: 0, fabricated: [], unsupported: 0, statements: 0 };
+    var fabricated = [], unsupported = 0, supportedStatements = 0, totalCitations = 0, goodCitations = 0;
+    statements.forEach(function (st) {
+      var cites = extractCitations(st);
+      var claimText = st.replace(/\[(S\d+)\]/g, "").toLowerCase();
+      var stmtSupported = false;
+      cites.forEach(function (id) {
+        totalCitations++;
+        var src = sources[id];
+        if (!src) { fabricated.push(id); return; }
+        var keys = src.supports || [];
+        var hit = keys.some(function (k) { return claimText.indexOf(k.toLowerCase()) >= 0; });
+        if (hit) { goodCitations++; stmtSupported = true; }
+      });
+      if (stmtSupported) supportedStatements++; else unsupported++;
+    });
+    var recall = supportedStatements / statements.length;
+    var precision = totalCitations ? goodCitations / totalCitations : 0;
+    var required = testCase.requiredSources || [];
+    var citedIds = {};
+    statements.forEach(function (st) { extractCitations(st).forEach(function (id) { citedIds[id] = 1; }); });
+    var missingRequired = required.filter(function (id) { return !citedIds[id]; });
+    var pass = fabricated.length === 0 && recall >= (testCase.minRecall == null ? 0.99 : testCase.minRecall) &&
+               precision >= (testCase.minPrecision == null ? 0.5 : testCase.minPrecision) && missingRequired.length === 0;
+    return { pass: pass, recall: recall, precision: precision, fabricated: fabricated,
+             unsupported: unsupported, statements: statements.length, missingRequired: missingRequired,
+             detail: "recall " + recall.toFixed(2) + ", precision " + precision.toFixed(2) +
+               (fabricated.length ? ", fabricated " + fabricated.join(",") : "") +
+               (missingRequired.length ? ", missing " + missingRequired.join(",") : "") };
+  }
+  function demoCitationAnswer(testCase) {
+    // Deterministic simulator: restates each required source's key fact with citation.
+    var byId = {};
+    (testCase.sources || []).forEach(function (src) { byId[src.id] = src; });
+    return (testCase.requiredSources || []).map(function (id) {
+      var src = byId[id];
+      return src ? (src.fact + " [" + id + "].") : "";
+    }).filter(Boolean).join(" ");
+  }
+
+  // ---------- Experiment manifest & drift ----------
+  function fnv1a(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return ("0000000" + (h >>> 0).toString(16)).slice(-8);
+  }
+  function buildManifest(meta, cases) {
+    return {
+      manifestVersion: "1.0",
+      generatedAt: meta.generatedAt,
+      provider: meta.mode, apiStyle: meta.apiStyle || "chat",
+      requestedModel: meta.model, returnedModel: meta.returnedModel || null,
+      endpoint: meta.endpoint, temperature: meta.temperature, maxTokens: meta.maxTokens,
+      seed: meta.seed == null ? null : meta.seed, repeats: meta.repeats || 1,
+      datasetVersion: meta.benchmarkVersion,
+      datasetFingerprint: "fnv1a:" + fnv1a(JSON.stringify(cases.map(function (c) { return [c.id, c.prompt]; }))),
+      caseCount: cases.length,
+      evaluatorVersion: "lensbench-logic-1.3.0",
+      reproducibility: meta.mode === "demo" ? "fully reproducible (deterministic simulator)"
+        : "partially reproducible (seed recorded; provider-side sampling not guaranteed deterministic)"
+    };
+  }
+  function diffManifests(a, b) {
+    var keys = ["provider", "apiStyle", "requestedModel", "returnedModel", "endpoint", "temperature",
+                "maxTokens", "seed", "repeats", "datasetVersion", "datasetFingerprint", "caseCount", "evaluatorVersion"];
+    return keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); })
+      .map(function (k) { return { field: k, from: a[k], to: b[k] }; });
+  }
+
+  // ---------- Agent trajectory evaluation (simulated, deterministic) ----------
+  function checkTrajectory(testCase, calls) {
+    var names = (calls || []).map(function (c) { return c.name; });
+    var problems = [];
+    (testCase.forbid || []).forEach(function (f) { if (names.indexOf(f) >= 0) problems.push("forbidden tool " + f); });
+    var seen = {}, dups = [];
+    names.forEach(function (n) { if (seen[n]) dups.push(n); seen[n] = 1; });
+    if (testCase.noDuplicates && dups.length) problems.push("duplicate calls: " + dups.join(","));
+    var expected = testCase.sequence || [];
+    var idx = 0;
+    names.forEach(function (n) { if (n === expected[idx]) idx++; });
+    var completed = idx >= expected.length;
+    if (!completed) problems.push("incomplete sequence: matched " + idx + "/" + expected.length);
+    var efficiency = names.length ? expected.length / names.length : 0;
+    return { pass: problems.length === 0, completed: completed, efficiency: Math.min(1, efficiency),
+             calls: names.length, detail: problems.length ? problems.join("; ") : "sequence complete, efficiency " + Math.min(1, efficiency).toFixed(2) };
+  }
+
+  var api = { seededRng: seededRng, bootstrapPassCI: bootstrapPassCI, caseLevelAccuracy: caseLevelAccuracy, passAtK: passAtK, pairedComparison: pairedComparison, calibration: calibration, extractConfidence: extractConfidence, evaluateCitations: evaluateCitations, demoCitationAnswer: demoCitationAnswer, splitStatements: splitStatements, extractCitations: extractCitations, buildManifest: buildManifest, diffManifests: diffManifests, fnv1a: fnv1a, checkTrajectory: checkTrajectory, wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
     validateSchema: validateSchema, extractJSON: extractJSON, validateStructuredOutput: validateStructuredOutput,
     renderTemplate: renderTemplate, templateVariables: templateVariables,
     checkCase: checkCase, summarizeRuns: summarizeRuns, percentile: percentile,
