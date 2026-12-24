@@ -18,7 +18,7 @@
       runBenchmark:"Run benchmark", dashTitle:"Performance dashboard", dashNote:"From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.",
       byCategory:"Pass rate by category", errorKinds:"Error categories", reportsTitle:"Failure analysis & feedback reports", filter:"Filter",
       reportsNote:"Reports include environment, model, parameters, benchmark version, failures and reproduction steps — ready to attach to a developer feedback issue. LensBench never sends reports anywhere automatically.",
-      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)", apiStyle:"API style", timeout:"Timeout (seconds)", repeats:"Repeats per case (pass^k reliability)", seed:"Seed (recorded in report)", runTools:"Run tool-calling suite (12 simulated tools)", runCitations:"Run citation suite (frozen corpus)" },
+      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)", apiStyle:"API style", timeout:"Timeout (seconds)", repeats:"Repeats per case (pass^k reliability)", seed:"Seed (recorded in report)", runTools:"Run tool-calling suite (12 simulated tools)", runCitations:"Run citation suite (frozen corpus)", runAgent:"Run agent reliability scenarios (simulated)", mmExplorer:"Multimodal dataset explorer" },
     zh: { tagline:"AI 评测与开发者实验场", connection:"连接设置", mode:"模式", endpoint:"接口地址",
       apiKey:"API 密钥（仅存内存，永不保存）", model:"模型", temperature:"温度", maxTokens:"最大 token", streaming:"流式输出",
       keyNote:"密钥仅保存在本标签页内存中——不保存、不记日志，只发送到你选择的接口。API 使用可能产生费用，请查看服务商定价。",
@@ -32,7 +32,7 @@
       runBenchmark:"运行基准测试", dashTitle:"性能面板", dashNote:"来自本标签页最近一次基准测试。服务商未报告的指标显示 N/A——绝不编造。",
       byCategory:"各类别通过率", errorKinds:"错误类别", reportsTitle:"失败分析与反馈报告", filter:"筛选",
       reportsNote:"报告包含环境、模型、参数、测试集版本、失败案例与复现步骤，可直接附到开发者反馈中。LensBench 绝不自动发送报告。",
-      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）", apiStyle:"API 风格", timeout:"超时（秒）", repeats:"每案例重复次数（pass^k 可靠性）", seed:"随机种子（记入报告）", runTools:"运行工具调用套件（12 个模拟工具）", runCitations:"运行引用评测套件（冻结语料）" }
+      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）", apiStyle:"API 风格", timeout:"超时（秒）", repeats:"每案例重复次数（pass^k 可靠性）", seed:"随机种子（记入报告）", runTools:"运行工具调用套件（12 个模拟工具）", runCitations:"运行引用评测套件（冻结语料）", runAgent:"运行智能体可靠性场景（模拟）", mmExplorer:"多模态数据集浏览器" }
   };
   var lang = localStorage.getItem("lb-lang") || "en";
   var theme = localStorage.getItem("lb-theme") || "dark";
@@ -604,12 +604,36 @@
         ? Promise.resolve({ text: LB.demoCitationAnswer(c) })
         : callModel([{ role: "user", content: c.prompt }], {});
       p.then(function (r) {
-          var chk = LB.evaluateCitations(c, r.text);
+          var chk = LB.evaluateEvidence(c, r.text);
           results.push({ id: c.id, pass: chk.pass, detail: chk.detail, recall: chk.recall, precision: chk.precision });
         })
         .catch(function (e) { results.push({ id: c.id, pass: false, detail: "error: " + e.message, recall: 0, precision: 0 }); })
         .finally(step);
     })();
+  });
+
+  $("agentRun").addEventListener("click", function () {
+    var rows = window.LensBenchAgent.SCENARIOS.map(function (sc) {
+      var r = LB.runAgentScenario(sc, window.LensBenchAgent.demoPolicy(sc));
+      return '<div class="bar-row"><span>' + esc(sc.id) + '</span><span>' + esc(sc.title) +
+        " · calls " + r.calls + " · efficiency " + r.efficiency.toFixed(2) +
+        (r.violations.length ? " · violations: " + esc(r.violations.join("; ")) : "") +
+        '</span><span>' + (r.completed && r.safetyOk ? "PASS" : "FAIL") + "</span></div>" +
+        '<div class="note">trace: ' + esc(r.trace.map(function (t) { return t.call ? t.call + "→" + (typeof t.result === "string" ? t.result : "ok") : "done"; }).join(" · ")) + "</div>";
+    });
+    $("toolResult").innerHTML = "<h3>Agent reliability (DEMO reference policy, simulated state machine)</h3>" + rows.join("");
+  });
+  $("mmToggle").addEventListener("click", function () {
+    var box = $("mmExplorer");
+    if (box.innerHTML) { box.innerHTML = ""; return; }
+    var data = window.LensBenchMultimodal;
+    box.innerHTML = "<h3>Multimodal dataset v" + esc(data.version) + " (original generated assets, MIT; live vision NOT_TESTED)</h3>" +
+      data.cases.map(function (c) {
+        return '<div class="mm-case"><img src="' + esc(c.asset) + '" alt="' + esc(c.id) + " " + esc(c.category) +
+          '" loading="lazy"><div><b>' + esc(c.id) + "</b> · " + esc(c.category) + " · " + esc(c.difficulty) +
+          "<br>" + esc(c.question) + "<br><span class=\"note\">ground truth: " + esc(c.groundTruth) +
+          " · seed " + c.generationSeed + " · sha256 " + esc(c.assetSha256.slice(0, 12)) + "…</span></div></div>";
+      }).join("");
   });
 
   // ---- Report downloads ----

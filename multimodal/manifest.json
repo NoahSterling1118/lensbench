@@ -1,0 +1,150 @@
+{
+  "dataset": "lensbench-multimodal",
+  "version": "1.0.0",
+  "license": "MIT",
+  "generatedBy": "generate-multimodal.mjs",
+  "cases": [
+    {
+      "id": "mm-bar-01",
+      "category": "bar-chart",
+      "difficulty": "easy",
+      "asset": "multimodal/mm-bar-01.svg",
+      "assetSha256": "52aa08ca95535ea1aba1bf8c84b1e4e9d5d438b4443d26fe6353d4c8f9d33d78",
+      "generationSeed": 101,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "Which product has the highest value, and what is that value? Answer like: Beta, 72.",
+      "groundTruth": "Beta, 71",
+      "check": {
+        "type": "contains",
+        "expected": [
+          "Beta",
+          "71"
+        ]
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-bar-02",
+      "category": "bar-chart",
+      "difficulty": "easy",
+      "asset": "multimodal/mm-bar-02.svg",
+      "assetSha256": "f76860050c0f78a0ded8cb0fdf7565e528b82e6e7b6ea96f1a49255ec787ae4e",
+      "generationSeed": 202,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "Which product has the highest value, and what is that value? Answer like: Beta, 72.",
+      "groundTruth": "Beta, 87",
+      "check": {
+        "type": "contains",
+        "expected": [
+          "Beta",
+          "87"
+        ]
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-line-01",
+      "category": "line-chart",
+      "difficulty": "easy",
+      "asset": "multimodal/mm-line-01.svg",
+      "assetSha256": "48965f36556276e2ffcb7c72889df5d26ea3a3c260a00e189e8a685d815e2d20",
+      "generationSeed": 303,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What is the value at M6? Answer with just the number.",
+      "groundTruth": "59",
+      "check": {
+        "type": "numeric",
+        "expected": 59
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-pie-01",
+      "category": "pie-chart",
+      "difficulty": "medium",
+      "asset": "multimodal/mm-pie-01.svg",
+      "assetSha256": "1f960cd254c56edf590b8b31b3c39b9a425c21ec2b40e910cee2a0b567a4b79d",
+      "generationSeed": 404,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What percentage of traffic is Mobile? Answer with just the number.",
+      "groundTruth": "37",
+      "check": {
+        "type": "numeric",
+        "expected": 37
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-table-01",
+      "category": "table",
+      "difficulty": "medium",
+      "asset": "multimodal/mm-table-01.svg",
+      "assetSha256": "b63899f6dead5162fbaeb11d384f93f2906e651e8f807ba0de3a2dbf96ae49a8",
+      "generationSeed": 505,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What is the total sales across all regions (USD thousands)? Answer with just the number.",
+      "groundTruth": "646",
+      "check": {
+        "type": "numeric",
+        "expected": 646
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-invoice-01",
+      "category": "synthetic-invoice",
+      "difficulty": "easy",
+      "asset": "multimodal/mm-invoice-01.svg",
+      "assetSha256": "80a385b7712d6f72a7f13b7b3c2a44b2e1cea4170ea809da69a52816d33965a9",
+      "generationSeed": 606,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What is the total due on this invoice in dollars? Answer with just the number.",
+      "groundTruth": "342",
+      "check": {
+        "type": "numeric",
+        "expected": 342
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-geometry-01",
+      "category": "geometry",
+      "difficulty": "medium",
+      "asset": "multimodal/mm-geometry-01.svg",
+      "assetSha256": "89ef4eee8845743a377a4365ef7b77c1d8526b3179862a765b0e63ccea60b7d6",
+      "generationSeed": 707,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What is the area of this rectangle in square cm? Answer with just the number.",
+      "groundTruth": "63",
+      "check": {
+        "type": "numeric",
+        "expected": 63
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "id": "mm-line-02",
+      "category": "line-chart",
+      "difficulty": "medium",
+      "asset": "multimodal/mm-line-02.svg",
+      "assetSha256": "7341cab827b8e40a614522def0b6c586aafa35f3a9c7f868e18348bf75f48b5f",
+      "generationSeed": 808,
+      "generationSource": "generate-multimodal.mjs (original, deterministic)",
+      "question": "What is the value at M6? Answer with just the number.",
+      "groundTruth": "37",
+      "check": {
+        "type": "numeric",
+        "expected": 37
+      },
+      "datasetVersion": "1.0.0",
+      "license": "MIT"
+    }
+  ]
+}

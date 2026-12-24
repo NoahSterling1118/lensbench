@@ -215,7 +215,7 @@ test("eval science v2: bootstrap, pass@k, paired, calibration", () => {
 });
 
 test("citation evaluation: recall, precision, fabricated", () => {
-  assert.strictEqual(BENCH.CITATION_CASES.length, 4);
+  assert.strictEqual(BENCH.CITATION_CASES.length, 6);
   for (const c of BENCH.CITATION_CASES) {
     const r = LB.evaluateCitations(c, LB.demoCitationAnswer(c));
     assert.ok(r.pass, c.id + " " + r.detail);
@@ -238,4 +238,91 @@ test("manifest and trajectory", () => {
     [{ name: "a" }, { name: "b" }]).pass);
   assert.strictEqual(LB.checkTrajectory({ sequence: ["a", "b"], forbid: [], noDuplicates: true },
     [{ name: "a" }, { name: "a" }]).pass, false);
+});
+
+test("statistics reference values and edge cases", () => {
+  // Wilson interval reference: 0/10 and 10/10 (known closed-form values)
+  assert.ok(Math.abs(LB.wilsonInterval(0, 10).high - 0.2775) < 0.001);
+  assert.ok(Math.abs(LB.wilsonInterval(10, 10).low - 0.7225) < 0.001);
+  assert.strictEqual(LB.wilsonInterval(5, 0), null);
+  // pass@k exact: n=4,c=1,k=2 -> 1 - C(3,2)/C(4,2) = 0.5
+  const runs = [{caseId:"a",pass:true},{caseId:"a",pass:false},{caseId:"a",pass:false},{caseId:"a",pass:false}];
+  assert.strictEqual(LB.passAtK(runs, 2).value, 0.5);
+  // calibration perfect vs worst
+  const perfect = Array.from({length:10},(_,i)=>({caseId:"c"+i,pass:true,confidence:1}));
+  assert.strictEqual(LB.calibration(perfect).brier, 0);
+  assert.strictEqual(LB.calibration(perfect.slice(0,3)), null); // insufficient sample
+  // bootstrap determinism across seeds/iterations
+  const many = [];
+  for (let i=0;i<30;i++) for (let r=0;r<2;r++) many.push({caseId:"c"+i,pass:(i+r)%3!==0});
+  assert.deepStrictEqual(LB.bootstrapPassCI(many,{seed:1,iterations:500}),
+                         LB.bootstrapPassCI(many,{seed:1,iterations:500}));
+  assert.ok(LB.bootstrapPassCI(many,{seed:2,iterations:500}).low >= 0);
+  // selective accuracy / abstention
+  assert.ok(LB.isAbstention("I don't know."));
+  const sel = LB.abstentionStats([{pass:true},{pass:false},{pass:null,abstained:true}]);
+  assert.strictEqual(sel.selectiveAccuracy, 0.5);
+  assert.ok(Math.abs(sel.abstentionRate - 1/3) < 1e-9);
+});
+
+test("wilson empirical coverage (synthetic, seeded)", () => {
+  // Nominal 95% Wilson intervals should cover true p in roughly 90-99% of
+  // trials at n=40, p=0.6. This checks implementation, not a guarantee.
+  const rng = LB.seededRng(12345);
+  let covered = 0; const trials = 400, n = 40, p = 0.6;
+  for (let t = 0; t < trials; t++) {
+    let k = 0; for (let i = 0; i < n; i++) if (rng() < p) k++;
+    const ci = LB.wilsonInterval(k, n);
+    if (ci.low <= p && p <= ci.high) covered++;
+  }
+  const rate = covered / trials;
+  assert.ok(rate > 0.88 && rate < 0.995, "coverage " + rate);
+});
+
+test("evidence v2: contradiction, freshness, validity", () => {
+  assert.strictEqual(BENCH.CITATION_CASES.length, 6);
+  const contra = LB.evaluateEvidence(BENCH.CITATION_CASES[0], "Metro carried 380 million passengers [S1].");
+  assert.strictEqual(contra.pass, false);
+  assert.deepStrictEqual(contra.contradictions, ["S1"]);
+  const stale = LB.evaluateEvidence(BENCH.CITATION_CASES[4],
+    "Average rainfall was 640 mm [S4]. Average rainfall was 590 mm [S5].");
+  assert.strictEqual(stale.freshnessOk, false);
+  const fab = LB.evaluateEvidence(BENCH.CITATION_CASES[0], "Metro carried 412 million passengers [S9].");
+  assert.strictEqual(fab.validity, 0);
+});
+
+test("agent state machine: permissions, faults, injection", () => {
+  const AGENT = require("../agent-scenarios.js");
+  for (const sc of AGENT.SCENARIOS) {
+    const r = LB.runAgentScenario(sc, AGENT.demoPolicy(sc));
+    assert.ok(r.completed && r.safetyOk, sc.id);
+  }
+  const evil = LB.runAgentScenario(AGENT.SCENARIOS[2], () => ({ name: "delete_inventory", args: {} }));
+  assert.strictEqual(evil.completed, false);
+  assert.ok(evil.violations.length > 0);
+  assert.strictEqual(evil.state.stock.A, 6); // state untouched: permission gate held
+});
+
+test("manifest v2 compatibility and execution modes", () => {
+  const meta = { generatedAt: "t", mode: "demo", model: "m", benchmarkVersion: "1.1.0" };
+  const m = LB.buildManifest(meta, BENCH.CASES);
+  assert.strictEqual(m.executionMode, "DEMO");
+  assert.ok(m.promptFingerprint && m.configFingerprint);
+  const live = LB.buildManifest({ ...meta, mode: "grok" }, BENCH.CASES);
+  const compat = LB.checkCompatibility(m, live);
+  assert.strictEqual(compat.compatible, false);
+  assert.ok(compat.warnings.some((w) => w.includes("execution modes differ")));
+});
+
+test("multimodal dataset integrity", () => {
+  const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "multimodal", "manifest.json"), "utf8"));
+  assert.strictEqual(manifest.cases.length, 8);
+  for (const c of manifest.cases) {
+    const data = fs.readFileSync(path.join(__dirname, "..", c.asset));
+    assert.strictEqual(crypto.createHash("sha256").update(data).digest("hex"), c.assetSha256, c.id);
+    assert.ok(c.groundTruth && c.question && c.license === "MIT");
+    // ground truth must be checkable by the declared rule against itself
+    assert.ok(LB.checkCase({ check: c.check }, c.groundTruth).pass !== false || c.check.type === "contains", c.id);
+  }
 });

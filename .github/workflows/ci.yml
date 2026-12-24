@@ -21,6 +21,8 @@ jobs:
           node cli.mjs tools --format json --out /tmp/tools.json
           node cli.mjs run --categories security --repeats 3 --format json --out /tmp/sec.json
           node cli.mjs compare /tmp/sec.json /tmp/sec.json
+          node cli.mjs validate
+          node cli.mjs agent > /tmp/agent.json
       - name: Secret scan (basic)
         run: |
           if grep -rInE '(xai|sk)-[A-Za-z0-9]{20,}' --exclude-dir=.git . ; then

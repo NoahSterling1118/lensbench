@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0 — 2026-12-23
+
+- Statistics validation: reference values, edge cases, seeded synthetic
+  Wilson coverage experiment; risk-coverage/AURC and abstention metrics;
+  methods documented in docs/statistics.md
+- Evidence evaluation V2: validity/relevance/completeness/contradiction/
+  freshness separated; corpus expanded (contradictory, outdated, conflicting
+  sources); lexical baseline accurately named (not semantic entailment)
+- Multimodal lab: 8 original programmatically generated SVG assets
+  (bar/line/pie/table/invoice/geometry) with seeds, SHA256 manifest, exact
+  ground truth, MIT; in-app dataset explorer; live vision NOT_TESTED
+- Agent Reliability Lab V2: deterministic simulated state machine
+  (permissions, preconditions, fault injection, trace/replay) with 4
+  original scenarios incl. tool-output prompt injection
+- CLI maturity: help, config schema validation, dataset validation,
+  agent command, exit-code contract, execution modes
+  (DEMO / MOCK_CONTRACT / LIVE_MODEL) preserved in manifests
+- Manifest V2: fingerprints (dataset/prompt/tool-schema/config),
+  compatibility checks before comparison (exit 3 when incompatible)
+- Tests: 32/32 + CLI validate/agent smoke in CI
+
 ## 1.3.0 — 2026-12-23
 
 - Evidence & citation evaluation: frozen original corpus, claim-level

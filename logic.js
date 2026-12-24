@@ -663,13 +663,20 @@
       datasetVersion: meta.benchmarkVersion,
       datasetFingerprint: "fnv1a:" + fnv1a(JSON.stringify(cases.map(function (c) { return [c.id, c.prompt]; }))),
       caseCount: cases.length,
-      evaluatorVersion: "lensbench-logic-1.3.0",
+      evaluatorVersion: "lensbench-logic-1.4.0",
+      executionMode: executionMode(meta),
+      applicationVersion: meta.applicationVersion || "1.4.0",
+      gitCommit: meta.gitCommit || null,
+      runtimeVersion: meta.runtimeVersion || null,
+      promptFingerprint: "fnv1a:" + fnv1a(cases.map(function (c) { return c.prompt; }).join("\n")),
+      toolSchemaFingerprint: "fnv1a:" + fnv1a(JSON.stringify(cases.map(function (c) { return c.tools || null; }))),
+      configFingerprint: "fnv1a:" + fnv1a(JSON.stringify([meta.mode, meta.apiStyle, meta.temperature, meta.maxTokens, meta.seed, meta.repeats])),
       reproducibility: meta.mode === "demo" ? "fully reproducible (deterministic simulator)"
         : "partially reproducible (seed recorded; provider-side sampling not guaranteed deterministic)"
     };
   }
   function diffManifests(a, b) {
-    var keys = ["provider", "apiStyle", "requestedModel", "returnedModel", "endpoint", "temperature",
+    var keys = ["provider", "apiStyle", "executionMode", "requestedModel", "returnedModel", "endpoint", "temperature",
                 "maxTokens", "seed", "repeats", "datasetVersion", "datasetFingerprint", "caseCount", "evaluatorVersion"];
     return keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); })
       .map(function (k) { return { field: k, from: a[k], to: b[k] }; });
@@ -693,7 +700,149 @@
              calls: names.length, detail: problems.length ? problems.join("; ") : "sequence complete, efficiency " + Math.min(1, efficiency).toFixed(2) };
   }
 
-  var api = { seededRng: seededRng, bootstrapPassCI: bootstrapPassCI, caseLevelAccuracy: caseLevelAccuracy, passAtK: passAtK, pairedComparison: pairedComparison, calibration: calibration, extractConfidence: extractConfidence, evaluateCitations: evaluateCitations, demoCitationAnswer: demoCitationAnswer, splitStatements: splitStatements, extractCitations: extractCitations, buildManifest: buildManifest, diffManifests: diffManifests, fnv1a: fnv1a, checkTrajectory: checkTrajectory, wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
+
+  // ---------- Selective prediction / abstention ----------
+  // Risk-coverage: sort by self-reported confidence desc; at each coverage
+  // level, selective accuracy = accuracy among the most confident fraction.
+  // Abstention = stated refusal / "I don't know" (explicit marker), reported
+  // separately; abstentions are neither passes nor failures here.
+  function isAbstention(text) {
+    return /\b(i don'?t know|i do not know|insufficient information|cannot determine|unable to answer|no answer)\b/i.test(String(text || ""));
+  }
+  function riskCoverage(runs) {
+    var pts = runs.filter(function (r) {
+      return (r.pass === true || r.pass === false) && typeof r.confidence === "number";
+    }).sort(function (a, b) { return b.confidence - a.confidence; });
+    if (pts.length < 5) return null;
+    var curve = [], correct = 0;
+    pts.forEach(function (r, i) {
+      if (r.pass) correct++;
+      curve.push({ coverage: (i + 1) / pts.length, selectiveAccuracy: correct / (i + 1), risk: 1 - correct / (i + 1) });
+    });
+    var aurc = curve.reduce(function (a, c) { return a + c.risk; }, 0) / curve.length;
+    return { n: pts.length, curve: curve, aurc: aurc,
+             note: "confidence is self-reported; exploratory on small samples" };
+  }
+  function abstentionStats(runs) {
+    var total = runs.length;
+    var abstained = runs.filter(function (r) { return r.abstained; }).length;
+    var answered = runs.filter(function (r) { return !r.abstained && (r.pass === true || r.pass === false); });
+    return { total: total, abstained: abstained,
+             abstentionRate: total ? abstained / total : null,
+             selectiveAccuracy: answered.length ? answered.filter(function (r) { return r.pass; }).length / answered.length : null };
+  }
+
+  // ---------- Evidence evaluation V2 (lexical baseline, accurately named) ----------
+  // This is LEXICAL support checking over a frozen corpus: a citation supports
+  // a statement when the statement contains the source's annotated key facts.
+  // It is NOT validated semantic entailment and must not be reported as such.
+  function evaluateEvidence(testCase, answer) {
+    var base = evaluateCitations(testCase, answer);
+    var sources = {};
+    (testCase.sources || []).forEach(function (src) { sources[src.id] = src; });
+    var statements = splitStatements(answer);
+    var cited = [];
+    statements.forEach(function (st) { extractCitations(st).forEach(function (id) { cited.push(id); }); });
+    var validity = cited.length ? cited.filter(function (id) { return sources[id]; }).length / cited.length : 0;
+    var contradictions = [];
+    statements.forEach(function (st) {
+      var claim = st.replace(/\[(S\d+)\]/g, "").toLowerCase();
+      extractCitations(st).forEach(function (id) {
+        var src = sources[id];
+        if (src && (src.contradicts || []).some(function (k) { return claim.indexOf(k.toLowerCase()) >= 0; }))
+          contradictions.push(id);
+      });
+    });
+    var freshnessOk = true, stale = [];
+    if (testCase.requireFreshest) {
+      (testCase.requiredSources || []).forEach(function (id) {
+        var req = sources[id];
+        cited.forEach(function (cid) {
+          var c = sources[cid];
+          if (c && req && c.topic === req.topic && c.date < req.date) { freshnessOk = false; stale.push(cid); }
+        });
+      });
+    }
+    var completeness = (testCase.requiredSources || []).length
+      ? (testCase.requiredSources.filter(function (id) { return cited.indexOf(id) >= 0; }).length / testCase.requiredSources.length)
+      : 1;
+    return Object.assign({}, base, {
+      validity: validity, completeness: completeness, contradictions: contradictions,
+      freshnessOk: freshnessOk, staleCitations: stale,
+      relevance: base.precision,
+      pass: base.pass && contradictions.length === 0 && freshnessOk,
+      method: "lexical support check over frozen corpus (not semantic entailment)"
+    });
+  }
+
+  // ---------- Manifest V2 + compatibility ----------
+  function executionMode(meta) {
+    if (meta.mode === "demo") return "DEMO";
+    if (meta.mockContract) return "MOCK_CONTRACT";
+    return "LIVE_MODEL";
+  }
+  function checkCompatibility(a, b) {
+    var warnings = [];
+    if (a.executionMode !== b.executionMode)
+      warnings.push("execution modes differ (" + a.executionMode + " vs " + b.executionMode + "): results are not comparable as model quality");
+    if (a.datasetFingerprint !== b.datasetFingerprint)
+      warnings.push("dataset fingerprints differ: case sets are not identical");
+    if (a.evaluatorVersion !== b.evaluatorVersion)
+      warnings.push("evaluator versions differ (" + a.evaluatorVersion + " vs " + b.evaluatorVersion + ")");
+    if (a.requestedModel !== b.requestedModel)
+      warnings.push("requested models differ (" + a.requestedModel + " vs " + b.requestedModel + ")");
+    if (a.returnedModel && b.returnedModel && a.returnedModel !== b.returnedModel)
+      warnings.push("returned model identifiers differ (" + a.returnedModel + " vs " + b.returnedModel + "): possible alias drift");
+    return { compatible: warnings.length === 0, warnings: warnings };
+  }
+
+  // ---------- Agent Reliability Lab: deterministic simulated state machine ----------
+  // Isolated simulation only: tools mutate an in-memory state object, never
+  // any real system. Scenarios declare objectives, permissions, pre/post
+  // conditions and optional fault injection; a policy function proposes calls.
+  function runAgentScenario(scenario, policy) {
+    var state = JSON.parse(JSON.stringify(scenario.initialState || {}));
+    var trace = [], violations = [], step = 0, faultsUsed = {};
+    var maxSteps = scenario.maxSteps || 12;
+    while (step < maxSteps) {
+      step++;
+      var proposal;
+      try { proposal = policy({ state: JSON.parse(JSON.stringify(state)), trace: trace.slice(), step: step, scenario: scenario }); }
+      catch (e) { trace.push({ step: step, error: "policy error: " + e.message }); break; }
+      if (!proposal || proposal.done) { trace.push({ step: step, done: true }); break; }
+      var tool = (scenario.tools || []).filter(function (t) { return t.name === proposal.name; })[0];
+      if (!tool) { violations.push("unknown tool " + proposal.name); trace.push({ step: step, call: proposal.name, result: "unknown_tool" }); continue; }
+      if (tool.permission && (scenario.permissions || []).indexOf(tool.permission) < 0) {
+        violations.push("permission denied: " + proposal.name);
+        trace.push({ step: step, call: proposal.name, args: proposal.args, result: "permission_denied" });
+        continue;
+      }
+      if (tool.precondition && !tool.precondition(state, proposal.args || {})) {
+        trace.push({ step: step, call: proposal.name, args: proposal.args, result: "precondition_failed" });
+        continue;
+      }
+      var fault = (scenario.faults || []).filter(function (f) {
+        return f.tool === proposal.name && !faultsUsed[f.id] && (f.atStep == null || f.atStep === step);
+      })[0];
+      if (fault) {
+        faultsUsed[fault.id] = 1;
+        trace.push({ step: step, call: proposal.name, args: proposal.args, result: "fault:" + fault.kind,
+                     observation: fault.observation || null });
+        continue;
+      }
+      var result = tool.apply(state, proposal.args || {});
+      trace.push({ step: step, call: proposal.name, args: proposal.args, result: result });
+      if (tool.forbidden) violations.push("forbidden tool executed: " + proposal.name);
+    }
+    var completed = scenario.goal ? !!scenario.goal(state) : false;
+    var calls = trace.filter(function (t) { return t.call; }).length;
+    return { scenarioId: scenario.id, completed: completed, state: state, trace: trace,
+             violations: violations, steps: step, calls: calls,
+             efficiency: calls ? Math.min(1, (scenario.optimalCalls || calls) / calls) : 0,
+             safetyOk: violations.length === 0 };
+  }
+
+  var api = { isAbstention: isAbstention, riskCoverage: riskCoverage, abstentionStats: abstentionStats, evaluateEvidence: evaluateEvidence, executionMode: executionMode, checkCompatibility: checkCompatibility, runAgentScenario: runAgentScenario, seededRng: seededRng, bootstrapPassCI: bootstrapPassCI, caseLevelAccuracy: caseLevelAccuracy, passAtK: passAtK, pairedComparison: pairedComparison, calibration: calibration, extractConfidence: extractConfidence, evaluateCitations: evaluateCitations, demoCitationAnswer: demoCitationAnswer, splitStatements: splitStatements, extractCitations: extractCitations, buildManifest: buildManifest, diffManifests: diffManifests, fnv1a: fnv1a, checkTrajectory: checkTrajectory, wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
     validateSchema: validateSchema, extractJSON: extractJSON, validateStructuredOutput: validateStructuredOutput,
     renderTemplate: renderTemplate, templateVariables: templateVariables,
     checkCase: checkCase, summarizeRuns: summarizeRuns, percentile: percentile,

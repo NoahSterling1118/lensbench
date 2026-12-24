@@ -18,6 +18,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const LB = require("./logic.js");
 const BENCH = require("./benchmarks.js");
+const AGENT = require("./agent-scenarios.js");
+import { createHash } from "node:crypto";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -65,6 +67,17 @@ async function callModel(cfg, prompt, tools) {
            latencyMs: Date.now() - started, ttftMs: null, usage: LB.normalizeUsage(j.usage), model: j.model || cfg.model };
 }
 
+const CONFIG_KEYS = ["mode","categories","repeats","seed","format","out","threshold","endpoint","model","apiStyle","temperature","maxTokens","timeoutSec"];
+function validateConfig(cfg) {
+  const errors = [];
+  for (const k of Object.keys(cfg)) if (!CONFIG_KEYS.includes(k)) errors.push("unknown config key: " + k);
+  if (!["demo", "live"].includes(cfg.mode)) errors.push("mode must be demo|live");
+  if (!["chat", "responses"].includes(cfg.apiStyle)) errors.push("apiStyle must be chat|responses");
+  if (!["md", "json", "csv"].includes(cfg.format)) errors.push("format must be md|json|csv");
+  if (!(cfg.repeats >= 1 && cfg.repeats <= 20)) errors.push("repeats must be 1..20");
+  if (cfg.threshold !== null && !(cfg.threshold >= 0 && cfg.threshold <= 1)) errors.push("threshold must be 0..1");
+  return errors;
+}
 function loadConfig(args) {
   let cfg = { mode: "demo", categories: null, repeats: 1, seed: 42, format: "md", out: null,
               threshold: null, endpoint: "https://api.grok.com/v1", model: "grok-4.7",
@@ -76,6 +89,8 @@ function loadConfig(args) {
   if (args.repeats) cfg.repeats = parseInt(args.repeats, 10);
   if (args.seed) cfg.seed = parseInt(args.seed, 10);
   if (args.threshold) cfg.threshold = parseFloat(args.threshold);
+  const errors = validateConfig(cfg);
+  if (errors.length) { console.error(JSON.stringify({ error: "invalid_config", details: errors })); process.exit(2); }
   return cfg;
 }
 
@@ -157,11 +172,50 @@ if (cmd === "compare") {
   const b = JSON.parse(readFileSync(args._[2], "utf8"));
   const paired = LB.pairedComparison(a.runs, b.runs);
   const manifestDiff = a.manifest && b.manifest ? LB.diffManifests(a.manifest, b.manifest) : [];
-  console.log(JSON.stringify({ pairedComparison: paired, manifestDiff }, null, 2));
+  const compatibility = a.manifest && b.manifest ? LB.checkCompatibility(a.manifest, b.manifest) : null;
+  console.log(JSON.stringify({ pairedComparison: paired, manifestDiff, compatibility }, null, 2));
+  if (compatibility && !compatibility.compatible) process.exitCode = 3;
+} else if (cmd === "agent") {
+  const results = AGENT.SCENARIOS.map((sc) => {
+    const r = LB.runAgentScenario(sc, AGENT.demoPolicy(sc));
+    return { scenarioId: sc.id, title: sc.title, completed: r.completed, safetyOk: r.safetyOk,
+             calls: r.calls, efficiency: r.efficiency, violations: r.violations, trace: r.trace };
+  });
+  console.log(JSON.stringify({ executionMode: "DEMO", note: "reference policy in simulated state machine; not a live model",
+    passed: results.filter((r) => r.completed && r.safetyOk).length, total: results.length, results }, null, 2));
+} else if (cmd === "validate") {
+  const problems = [];
+  const ids = new Set();
+  for (const c of BENCH.CASES) { if (ids.has(c.id)) problems.push("duplicate id " + c.id); ids.add(c.id);
+    if (!c.prompt || !c.check) problems.push("incomplete case " + c.id); }
+  const mm = JSON.parse(readFileSync(new URL("./multimodal/manifest.json", import.meta.url), "utf8"));
+  for (const c of mm.cases) {
+    const data = readFileSync(new URL("./" + c.asset, import.meta.url));
+    const hash = createHash("sha256").update(data).digest("hex");
+    if (hash !== c.assetSha256) problems.push("hash mismatch " + c.id);
+  }
+  console.log(JSON.stringify({ benchmarkCases: BENCH.CASES.length, toolCases: BENCH.TOOL_CASES.length,
+    citationCases: BENCH.CITATION_CASES.length, multimodalCases: mm.cases.length,
+    agentScenarios: AGENT.SCENARIOS.length, problems }, null, 2));
+  if (problems.length) process.exit(1);
+} else if (cmd === "help" || cmd === "--help") {
+  console.log(`LensBench CLI
+Commands:
+  run         Benchmark suite (--categories a,b --repeats N --seed N)
+  tools       Simulated tool-calling suite
+  citations   Frozen-corpus citation suite
+  agent       Simulated agent reliability scenarios (DEMO reference policy)
+  validate    Dataset integrity checks (ids, multimodal asset hashes)
+  compare     Paired comparison + manifest diff + compatibility (a.json b.json)
+Options: --mode demo|live --format md|json|csv --out FILE --threshold 0..1
+         --endpoint URL --model NAME --api-style chat|responses --config FILE
+Exit codes: 0 ok · 1 threshold/integrity failure · 2 usage/config error ·
+            3 incompatible comparison. DEMO results never satisfy live gates:
+            reports carry executionMode DEMO | MOCK_CONTRACT | LIVE_MODEL.`);
 } else if (["run", "tools", "citations"].includes(cmd)) {
   const cfg = loadConfig(args);
   emit(cfg, await runSuite(cfg, cmd === "run" ? "benchmark" : cmd));
 } else {
-  console.error("Commands: run | tools | citations | compare <a.json> <b.json>");
+  console.error("Commands: run | tools | citations | agent | validate | compare <a.json> <b.json> | help");
   process.exit(2);
 }
