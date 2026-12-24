@@ -143,3 +143,36 @@ test("redacted paths are never labelled as exact raw paths", () => {
   assert.match(ps1, /\$psi\.FileName = \$smi\.ResolvedPath/);
   assert.doesNotMatch(ps1, /\$psi\.FileName = \$smi\.DisplayPath/);
 });
+
+// --- Phase A2 reconciliation script (static checks) ---
+const a2 = readFileSync(new URL("../experiments/exp008/phase-a2-reconcile.ps1", import.meta.url), "utf8");
+test("phase-a2 script is read-only, H:-only, executes nothing", () => {
+  assert.match(a2, /WindowsBuiltInRole\]::Administrator/);
+  assert.ok(a2.includes('$outDir = "H:\\lensbench-exp008"'));
+  assert.match(a2, /FileMode\]::CreateNew/);
+  assert.match(a2, /ReparsePoint/);
+  assert.doesNotMatch(a2, /Start-Process|Invoke-WebRequest|Invoke-RestMethod|Stop-Service|Start-Service|Set-ExecutionPolicy|Remove-Item|Move-Item/i);
+  assert.doesNotMatch(a2, /&\s*\$|llama-server\.exe\s+-|llama-cli\.exe\s+-/);
+  assert.match(a2, /executed_processes: none/);
+});
+test("phase-a2 targets the named model assets and bounded roots", () => {
+  assert.ok(a2.includes("H:\\Downloads\\Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"));
+  assert.ok(a2.includes("H:\\Downloads\\mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"));
+  assert.ok(a2.includes('"H:\\Llama"') && a2.includes('"H:\\AI_TOOLS"') && a2.includes('"H:\\Downloads"'));
+  assert.match(a2, /-Depth 4/);
+  assert.match(a2, /Select-Object -First 500/);
+});
+test("phase-a2 classifications never promote presence to loadable", () => {
+  assert.match(a2, /FILE_PRESENT/);
+  assert.match(a2, /HASH_VERIFIED/);
+  assert.match(a2, /loadable: NOT_TESTED/);
+  assert.match(a2, /live_model_verified: NOT_TESTED/);
+  assert.match(a2, /live_gpu_verified: NOT_TESTED/);
+  assert.match(a2, /completeness: NOT_VERIFIED/);
+});
+test("phase-a2 GGUF parser is bounded and allowlisted", () => {
+  assert.match(a2, /kv_count_over_cap/);
+  assert.match(a2, /TRUNCATED_AT_128MB_CAP/);
+  assert.match(a2, /general\.architecture/);
+  assert.doesNotMatch(a2, /\?\?|\?\.|&&|\|\|/);
+});
