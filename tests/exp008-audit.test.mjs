@@ -144,35 +144,32 @@ test("redacted paths are never labelled as exact raw paths", () => {
   assert.doesNotMatch(ps1, /\$psi\.FileName = \$smi\.DisplayPath/);
 });
 
-// --- Phase A2 reconciliation script (static checks) ---
-const a2 = readFileSync(new URL("../experiments/exp008/phase-a2-reconcile.ps1", import.meta.url), "utf8");
-test("phase-a2 script is read-only, H:-only, executes nothing", () => {
+// --- Phase A2 independent asset inventory (static checks) ---
+const a2 = readFileSync(new URL("../experiments/exp008/phase-a2-assets.ps1", import.meta.url), "utf8");
+test("phase-a2 scope is only the two independent LensBench roots", () => {
+  assert.ok(a2.includes('"H:\\LENSBENCH"'));
+  assert.ok(a2.includes('"H:\\lensbench-exp008"'));
+  assert.doesNotMatch(a2, /H:\\\\(Llama|AI_TOOLS|Downloads)/);
+  assert.doesNotMatch(a2, /LocModel|Muse-Glimmer/i);
+});
+test("phase-a2 is read-only, executes nothing, bounded hashing", () => {
   assert.match(a2, /WindowsBuiltInRole\]::Administrator/);
-  assert.ok(a2.includes('$outDir = "H:\\lensbench-exp008"'));
   assert.match(a2, /FileMode\]::CreateNew/);
   assert.match(a2, /ReparsePoint/);
-  assert.doesNotMatch(a2, /Start-Process|Invoke-WebRequest|Invoke-RestMethod|Stop-Service|Start-Service|Set-ExecutionPolicy|Remove-Item|Move-Item/i);
-  assert.doesNotMatch(a2, /&\s*\$|llama-server\.exe\s+-|llama-cli\.exe\s+-/);
+  assert.match(a2, /NOT_COMPUTED_OVER_100MB_BOUND/);
   assert.match(a2, /executed_processes: none/);
+  assert.doesNotMatch(a2, /Start-Process|Invoke-WebRequest|Invoke-RestMethod|Stop-Service|Start-Service|Set-ExecutionPolicy|Remove-Item|Move-Item/i);
 });
-test("phase-a2 targets the named model assets and bounded roots", () => {
-  assert.ok(a2.includes("H:\\Downloads\\Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"));
-  assert.ok(a2.includes("H:\\Downloads\\mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"));
-  assert.ok(a2.includes('"H:\\Llama"') && a2.includes('"H:\\AI_TOOLS"') && a2.includes('"H:\\Downloads"'));
-  assert.match(a2, /-Depth 4/);
-  assert.match(a2, /Select-Object -First 500/);
+test("phase-a2 verifies Phase A report identity without re-inventory", () => {
+  assert.ok(a2.includes("phase-a-inventory-20261224T175138Z.txt"));
+  assert.match(a2, /phase_a_report_sha256:/);
+  assert.match(a2, /HASH_VERIFIED/);
 });
 test("phase-a2 classifications never promote presence to loadable", () => {
-  assert.match(a2, /FILE_PRESENT/);
-  assert.match(a2, /HASH_VERIFIED/);
-  assert.match(a2, /loadable: NOT_TESTED/);
-  assert.match(a2, /live_model_verified: NOT_TESTED/);
+  assert.match(a2, /classification=FILE_PRESENT provenance=UNKNOWN license=UNKNOWN/);
+  assert.match(a2, /model_identity: NOT_VERIFIED/);
+  assert.match(a2, /model_loadable: NOT_TESTED/);
+  assert.match(a2, /runtime_execution_verified: NOT_TESTED/);
   assert.match(a2, /live_gpu_verified: NOT_TESTED/);
-  assert.match(a2, /completeness: NOT_VERIFIED/);
-});
-test("phase-a2 GGUF parser is bounded and allowlisted", () => {
-  assert.match(a2, /kv_count_over_cap/);
-  assert.match(a2, /TRUNCATED_AT_128MB_CAP/);
-  assert.match(a2, /general\.architecture/);
   assert.doesNotMatch(a2, /\?\?|\?\.|&&|\|\|/);
 });
