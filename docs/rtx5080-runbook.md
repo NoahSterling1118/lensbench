@@ -58,3 +58,25 @@ containers/images. No system settings are changed by this runbook.
 Save: `nvidia-smi` CSV, bench-endpoint JSON, quality JSON, manifest
 JSON (integrity hash), model tag/digest, driver/CUDA versions, exact
 commands. Results without this bundle are not publishable GPU claims.
+
+## Evidence provenance and claim rules (007C)
+
+- **LIVE_MODEL**: a real model endpoint was exercised. **LIVE_GPU**:
+  additionally, a validated LIVE_CAPTURED telemetry record (resolved
+  nvidia-smi path + executable hash, args, exit code 0, timestamp within
+  24h and not future, raw output SHA256, GPU UUID/driver/model bound to
+  the raw output) matches the manifest hardware identity.
+- Provenance states: OPERATOR_SUPPLIED (human notes), PARSED_INPUT
+  (parsed text), LIVE_CAPTURED (tool execution record), NOT_AVAILABLE.
+  **VERIFIED_HARDWARE_IDENTITY is not claimed by any current mechanism**:
+  SHA256 is tamper-evidence, not cryptographic proof of authenticity,
+  and a same-named executable can be substituted — identity is bounded
+  by resolved path + file hash, nothing stronger.
+- GPU claims are prohibited when: telemetry is missing/stale/unbound,
+  hardware identity mismatches, tokens are chunk-counted, or quality
+  and performance were not measured on the same configuration.
+- Reproducible quantization comparisons require paired quality fields
+  (model/revision/weights/dataset/suite/prompt/sampling/context/
+  quantization config) and paired hardware fields (provider/engine/
+  runtime/GPU UUID/driver/CUDA/mode/batch/concurrency); missing fields
+  yield INSUFFICIENT_EVIDENCE, never a silent pass.

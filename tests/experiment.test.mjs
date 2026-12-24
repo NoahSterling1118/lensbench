@@ -5,10 +5,14 @@ import { buildExperimentManifest, validateExperimentManifest, compareQuantizatio
 
 const base = (over={}) => buildExperimentManifest({
   experimentId: "exp-1", timestamp: "2026-12-24T00:00:00Z",
-  model: { id: "model-x", revision: "r1", precision: "FP16", contextLength: 8192 },
+  model: { id: "model-x", revision: "r1", precision: "FP16", contextLength: 8192,
+           weightFingerprint: "w1", quantizationConfig: { method: "none" } },
   provider: "local", inferenceEngine: "ollama",
-  hardware: { model: "RTX 5080", runtimeVersion: "1.0", source: "OPERATOR_SUPPLIED" },
-  workload: { datasetFingerprint: "abc", promptFingerprint: "p1",
+  hardware: { model: "RTX 5080", runtimeVersion: "1.0", driverVersion: "572.16",
+              cudaVersion: "12.8", source: "OPERATOR_SUPPLIED",
+              liveCapture: { gpuUuid: "GPU-abc" } },
+  workload: { datasetFingerprint: "abc", promptFingerprint: "p1", evalSuiteVersion: "1.1.0",
+              batchSize: 1,
               sampling: { temperature: 0 }, concurrency: 4 },
   results: { quality: { passRate: 0.9 }, latency: { p50: 500 },
              throughput: { tokensPerSec: 40 }, resources: { vramPeakGB: 14 } },
@@ -24,7 +28,8 @@ test("manifest integrity and validation", () => {
 });
 
 test("quantization comparison paired vs unpaired", () => {
-  const cand = base({ experimentId: "exp-2", model: { id: "model-x", revision: "r1", precision: "INT4", quantization: "AWQ", contextLength: 8192 },
+  const cand = base({ experimentId: "exp-2", model: { id: "model-x", revision: "r1", precision: "INT4", quantization: "AWQ", contextLength: 8192,
+             weightFingerprint: "w1", quantizationConfig: { method: "none" } },
     results: { quality: { passRate: 0.87 }, latency: { p50: 320 },
                throughput: { tokensPerSec: 65 }, resources: { vramPeakGB: 7 } } });
   const cmp = compareQuantization(base(), cand);
@@ -101,11 +106,12 @@ test("quantization pairing: missing fingerprints never pair", () => {
 
 test("live capture evidence validation rejects fabrication", () => {
   const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
-  const good = { provenance: "LIVE_CAPTURED", executable: "nvidia-smi",
+  const good = { provenance: "LIVE_CAPTURED", executable: "/usr/bin/nvidia-smi",
+    resolvedExecutablePath: "/usr/bin/nvidia-smi", executableSha256: "a".repeat(64),
     args: ["--query-gpu=name", "--format=csv"], exitCode: 0,
     capturedAt: new Date().toISOString(), rawOutput: raw,
     rawOutputSha256: sha256(raw), gpuUuid: "GPU-abc",
-    driverVersion: "572.16", hardwareModel: "RTX 5080", completeness: 1 };
+    driverVersion: "572.16", hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
   assert.deepStrictEqual(validateLiveCaptureEvidence(good), []);
   assert.ok(validateLiveCaptureEvidence({ ...good, rawOutput: "forged" }).length > 0);
   assert.ok(validateLiveCaptureEvidence({ ...good, provenance: "PARSED_INPUT" }).length > 0);
@@ -125,4 +131,48 @@ test("deterministic serialization: unicode, nesting, unsupported", () => {
 test("capture adapter reports NOT_AVAILABLE without GPU tool", async () => {
   const r = await captureNvidiaTelemetry({ executable: "nvidia-smi-definitely-absent" });
   assert.strictEqual(r.provenance, "NOT_AVAILABLE");
+});
+
+test("007C evidence: basename, future, stale, unbound, mismatch rejected", () => {
+  const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const good = { provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
+    args: ["--query-gpu=name"], exitCode: 0, capturedAt: new Date().toISOString(),
+    rawOutput: raw, rawOutputSha256: sha256(raw), gpuUuid: "GPU-abc",
+    driverVersion: "572.16", hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
+  assert.deepStrictEqual(validateLiveCaptureEvidence(good), []);
+  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "nvidia-smi" }).length > 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "/tmp/evil/nvidia-smi.exe " }).length >= 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, capturedAt: new Date(Date.now()+3600e3).toISOString() })
+    .some(e=>e.includes("future")));
+  assert.ok(validateLiveCaptureEvidence({ ...good, capturedAt: new Date(Date.now()-25*3600e3).toISOString() })
+    .some(e=>e.includes("stale"))); // default 24h enforced
+  assert.ok(validateLiveCaptureEvidence({ ...good, gpuUuid: "GPU-other" }).some(e=>e.includes("unbound")));
+  const mismatch = base({ executionMode: "LIVE_GPU",
+    hardware: { model: "RTX 4090", source: "LIVE_CAPTURED", liveCapture: good } });
+  assert.ok(validateExperimentManifest(mismatch).some(e=>e.includes("mismatch")));
+});
+
+test("007C pareto numeric validation", () => {
+  const pts = paretoFrontier([
+    { id: "nan", quality: NaN, latencyP50: 1, throughput: 1, memoryGB: 1 },
+    { id: "inf", quality: 0.9, latencyP50: Infinity, throughput: 1, memoryGB: 1 },
+    { id: "str", quality: "0.9", latencyP50: 1, throughput: 1, memoryGB: 1 },
+    { id: "neg", quality: 0.9, latencyP50: -5, throughput: 1, memoryGB: 1 },
+    { id: "zero", quality: 0, latencyP50: 0, throughput: 0, memoryGB: 0 },
+    { id: "dup", quality: 0, latencyP50: 0, throughput: 0, memoryGB: 0 }
+  ]);
+  for (const id of ["nan","inf","str","neg"])
+    assert.strictEqual(pts.find(p=>p.id===id).paretoState, "INCOMPARABLE", id);
+  assert.strictEqual(pts.find(p=>p.id==="zero").paretoState, "PARETO_OPTIMAL");
+  assert.strictEqual(pts.find(p=>p.id==="dup").paretoState, "PARETO_OPTIMAL");
+});
+
+test("007C serialization sparse/undefined and manifest schema", () => {
+  assert.throws(() => deterministicStringify([1, , 3]), TypeError);
+  assert.throws(() => deterministicStringify([1, undefined]), TypeError);
+  assert.throws(() => deterministicStringify({ a: Infinity }), TypeError);
+  const bad = base(); bad.evidence = [42];
+  assert.ok(validateExperimentManifest(bad).length > 0);
+  const badHash = base(); badHash.integrity = { algorithm: "md5", hash: "xyz" };
+  assert.ok(validateExperimentManifest(badHash).some(e=>e.includes("integrity")));
 });

@@ -1,6 +1,6 @@
 {
   "name": "lensbench",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Open-source AI evaluation and developer playground for reproducible model testing, structured output validation, and performance analysis.",
   "license": "MIT",
   "author": "Ethan Yin",
@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/logic.test.js tests/integration.test.mjs"
+    "test": "node --test tests/logic.test.js tests/integration.test.mjs tests/gpu-bench.test.mjs tests/experiment.test.mjs"
   },
   "engines": {
     "node": ">=18"

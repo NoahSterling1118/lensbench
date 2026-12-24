@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.2 — 2026-12-24
+
+Experiment provenance & scientific validity hardening (007C):
+- Live-capture evidence: resolved executable path + file hash required
+  (basename never trusted), identity fields bound to raw output,
+  future timestamps rejected, 24h max evidence age enforced in the
+  LIVE_GPU manifest path, hardware identity mismatch rejected;
+  SHA256 documented as tamper-evidence, not authenticity proof;
+  VERIFIED_HARDWARE_IDENTITY never self-asserted
+- Quantization pairing expanded (weights/suite/quant-config; GPU UUID/
+  driver/CUDA/batch/concurrency); QUALITY_COMPARABLE vs
+  HARDWARE_COMPARABLE states
+- Pareto numeric validation (NaN/Infinity/strings/negatives rejected,
+  legitimate zero preserved)
+- Manifest schema + serialization hardening (sparse arrays, evidence
+  element types, integrity format); historical manifests readable
+- package.json test script runs the full suite; tests 54/54
+
 ## 1.7.1 — 2026-12-24
 
 Scientific integrity hardening (INCREMENT_007B):

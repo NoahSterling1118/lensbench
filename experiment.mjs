@@ -7,30 +7,14 @@ import { createHash } from "node:crypto";
 
 export const EXECUTION_MODES = ["DEMO", "MOCK_CONTRACT", "LIVE_MODEL", "LIVE_GPU"];
 export const PROVENANCE = ["OPERATOR_SUPPLIED", "PARSED_INPUT", "LIVE_CAPTURED", "NOT_AVAILABLE"];
+// VERIFIED_HARDWARE_IDENTITY is deliberately NOT a provenance a capture can
+// self-assert: SHA256 integrity is tamper-evidence, not cryptographic proof
+// of hardware authenticity. No current mechanism issues that status.
+export const MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1000; // documented: 24h
 
 // A live-capture evidence record is the ONLY basis for LIVE_GPU.
 // Parsing CSV text can never authenticate hardware by itself.
-export function validateLiveCaptureEvidence(ev, opts = {}) {
-  const errors = [];
-  if (!ev || typeof ev !== "object") return ["live capture evidence missing"];
-  if (ev.provenance !== "LIVE_CAPTURED") errors.push("provenance must be LIVE_CAPTURED");
-  if (!ev.executable || !/(^|[\/])nvidia-smi(\.exe)?$/.test(ev.executable))
-    errors.push("executable must be nvidia-smi");
-  if (!Array.isArray(ev.args) || !ev.args.some((a) => String(a).startsWith("--query-gpu")))
-    errors.push("args must include --query-gpu");
-  if (ev.exitCode !== 0) errors.push("exitCode must be 0");
-  if (!ev.capturedAt || Number.isNaN(Date.parse(ev.capturedAt))) errors.push("capturedAt invalid");
-  else if (opts.maxAgeMs != null && Date.now() - Date.parse(ev.capturedAt) > opts.maxAgeMs)
-    errors.push("evidence stale");
-  if (!ev.rawOutput || typeof ev.rawOutput !== "string") errors.push("rawOutput missing");
-  else if (ev.rawOutputSha256 !== sha256(ev.rawOutput)) errors.push("rawOutput hash mismatch");
-  if (!ev.gpuUuid) errors.push("gpuUuid required");
-  if (!ev.driverVersion) errors.push("driverVersion required");
-  if (!ev.hardwareModel) errors.push("hardwareModel required");
-  if (typeof ev.completeness !== "number" || ev.completeness < 0 || ev.completeness > 1)
-    errors.push("completeness must be 0..1");
-  return errors;
-}
+
 export const PRECISIONS = ["FP32", "FP16", "BF16", "INT8", "INT4", "GGUF", "OTHER", null];
 
 export function deterministicStringify(value) {
@@ -38,13 +22,58 @@ export function deterministicStringify(value) {
       typeof value === "bigint" || (typeof value === "number" && !Number.isFinite(value)))
     throw new TypeError("unsupported value in deterministic serialization: " + typeof value);
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(deterministicStringify).join(",") + "]";
+  if (Array.isArray(value)) {
+    const parts = [];
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value) || value[i] === undefined)
+        throw new TypeError("sparse/undefined array element at index " + i);
+      parts.push(deterministicStringify(value[i]));
+    }
+    return "[" + parts.join(",") + "]";
+  }
   const keys = Object.keys(value).sort();
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + deterministicStringify(value[k])).join(",") + "}";
 }
 
 export function sha256(text) {
   return createHash("sha256").update(text).digest("hex");
+}
+
+export function validateLiveCaptureEvidence(ev, opts = {}) {
+  const errors = [];
+  if (!ev || typeof ev !== "object") return ["live capture evidence missing"];
+  if (ev.provenance !== "LIVE_CAPTURED") errors.push("provenance must be LIVE_CAPTURED");
+  // Executable identity: basename alone is never trusted. Require a
+  // resolved absolute path and, where recorded, a file hash.
+  if (!ev.resolvedExecutablePath || !/^([a-zA-Z]:[\\/]|\/)/.test(ev.resolvedExecutablePath))
+    errors.push("resolvedExecutablePath (absolute) required; basename is not identity");
+  else if (!/(^|[\\/])nvidia-smi(\.exe)?$/i.test(ev.resolvedExecutablePath))
+    errors.push("resolved executable must be nvidia-smi");
+  if (ev.executableSha256 != null && !/^[0-9a-f]{64}$/.test(ev.executableSha256))
+    errors.push("executableSha256 malformed");
+  if (!Array.isArray(ev.args) || !ev.args.some((a) => String(a).startsWith("--query-gpu")))
+    errors.push("args must include --query-gpu");
+  if (ev.exitCode !== 0) errors.push("exitCode must be 0");
+  const maxAge = opts.maxAgeMs ?? MAX_EVIDENCE_AGE_MS;
+  if (!ev.capturedAt || Number.isNaN(Date.parse(ev.capturedAt))) errors.push("capturedAt invalid");
+  else {
+    const age = Date.now() - Date.parse(ev.capturedAt);
+    if (age < -5 * 60 * 1000) errors.push("capturedAt is in the future");
+    if (age > maxAge) errors.push("evidence stale (max age " + maxAge + "ms)");
+  }
+  if (!ev.rawOutput || typeof ev.rawOutput !== "string") errors.push("rawOutput missing");
+  else {
+    if (ev.rawOutputSha256 !== sha256(ev.rawOutput)) errors.push("rawOutput hash mismatch");
+    // Bind parsed identity fields to the raw output they claim to come from.
+    for (const [field, value] of [["gpuUuid", ev.gpuUuid], ["driverVersion", ev.driverVersion],
+                                  ["hardwareModel", ev.hardwareModel]]) {
+      if (!value) errors.push(field + " required");
+      else if (!ev.rawOutput.includes(value)) errors.push(field + " not present in rawOutput (unbound)");
+    }
+  }
+  if (typeof ev.completeness !== "number" || ev.completeness < 0 || ev.completeness > 1)
+    errors.push("completeness must be 0..1");
+  return errors;
 }
 
 const MANIFEST_DEFAULTS = {
@@ -87,7 +116,11 @@ export function validateExperimentManifest(m) {
       m.hardware.source !== "telemetry_observed") // v1.7.0 legacy value, read-only compat
     errors.push("unknown hardware provenance: " + m.hardware.source);
   if (m.executionMode === "LIVE_GPU") {
-    const evErrors = validateLiveCaptureEvidence(m.hardware?.liveCapture);
+    const evErrors = validateLiveCaptureEvidence(m.hardware?.liveCapture); // max-age enforced here
+    if (m.hardware?.liveCapture?.hardwareModel && m.hardware?.model &&
+        !m.hardware.liveCapture.hardwareModel.includes(m.hardware.model) &&
+        !m.hardware.model.includes(m.hardware.liveCapture.hardwareModel))
+      errors.push("hardware identity mismatch between manifest and capture record");
     if (evErrors.length) errors.push("LIVE_GPU requires valid live-capture evidence: " + evErrors.join("; "));
     if (m.hardware?.source === "telemetry_observed")
       errors.push("legacy telemetry_observed string is not sufficient for LIVE_GPU");
@@ -104,6 +137,16 @@ export function validateExperimentManifest(m) {
     if (v != null && typeof v !== t) errors.push(name + " must be " + t + " or null");
   if (m.timestamp != null && Number.isNaN(Date.parse(m.timestamp))) errors.push("timestamp invalid");
   if (!Array.isArray(m.evidence)) errors.push("evidence must be an array");
+  else if (!m.evidence.every((e) => typeof e === "string")) errors.push("evidence elements must be strings");
+  for (const k of ["manifestVersion","experimentId","model","workload","results","executionMode","evidence"])
+    if (!(k in m)) errors.push("required field missing: " + k);
+  for (const k of ["model","workload","results"])
+    if (m[k] != null && (typeof m[k] !== "object" || Array.isArray(m[k])))
+      errors.push(k + " must be an object");
+  if (m.integrity != null && m.integrity.algorithm !== "sha256")
+    errors.push("integrity.algorithm must be sha256");
+  if (m.integrity?.hash != null && !/^[0-9a-f]{64}$/.test(m.integrity.hash))
+    errors.push("integrity.hash malformed");
   if (m.integrity?.hash) {
     const { integrity, ...rest } = m;
     if (sha256(deterministicStringify(rest)) !== integrity.hash) errors.push("integrity hash mismatch");
@@ -118,12 +161,21 @@ export function compareQuantization(baseline, candidate) {
     ["datasetFingerprint", (m) => m.workload?.datasetFingerprint],
     ["promptFingerprint", (m) => m.workload?.promptFingerprint],
     ["sampling", (m) => m.workload?.sampling ? deterministicStringify(m.workload.sampling) : null],
-    ["contextLength", (m) => m.workload?.contextLength ?? m.model?.contextLength]
+    ["contextLength", (m) => m.workload?.contextLength ?? m.model?.contextLength],
+    ["weightFingerprint", (m) => m.model?.weightFingerprint],
+    ["evalSuiteVersion", (m) => m.workload?.evalSuiteVersion],
+    ["quantizationConfig", (m) => m.model?.quantizationConfig
+      ? deterministicStringify(m.model.quantizationConfig) : null]
   ];
   const hardwareFields = [
     ["provider", (m) => m.provider], ["inferenceEngine", (m) => m.inferenceEngine],
     ["runtimeVersion", (m) => m.hardware?.runtimeVersion],
-    ["hardware.model", (m) => m.hardware?.model], ["executionMode", (m) => m.executionMode]
+    ["hardware.model", (m) => m.hardware?.model], ["executionMode", (m) => m.executionMode],
+    ["gpuUuid", (m) => m.hardware?.liveCapture?.gpuUuid],
+    ["driverVersion", (m) => m.hardware?.driverVersion],
+    ["cudaVersion", (m) => m.hardware?.cudaVersion],
+    ["batchSize", (m) => m.workload?.batchSize],
+    ["concurrency", (m) => m.workload?.concurrency]
   ];
   const assess = (fields) => {
     const missing = [], mismatched = [];
@@ -143,7 +195,8 @@ export function compareQuantization(baseline, candidate) {
   return {
     baseline: { precision: baseline.model?.precision, quantization: baseline.model?.quantization },
     candidate: { precision: candidate.model?.precision, quantization: candidate.model?.quantization },
-    qualityComparability: quality, hardwareComparability: hardware,
+    qualityComparability: { ...quality, state: quality.state === "COMPARABLE" ? "QUALITY_COMPARABLE" : quality.state },
+    hardwareComparability: { ...hardware, state: hardware.state === "COMPARABLE" ? "HARDWARE_COMPARABLE" : hardware.state },
     paired: quality.state === "COMPARABLE",
     qualityDelta: quality.state === "COMPARABLE"
       ? delta(baseline.results?.quality?.passRate, candidate.results?.quality?.passRate) : null,
@@ -166,7 +219,9 @@ export function paretoFrontier(points) {
     { key: "throughput", better: (a, b) => a > b },
     { key: "memoryGB", better: (a, b) => a < b }
   ];
-  const complete = (p) => dims.every(({ key }) => typeof p[key] === "number");
+  const validValue = (key, v) => typeof v === "number" && Number.isFinite(v) &&
+    (key === "quality" ? (v >= 0 && v <= 1) : v >= 0); // zero legitimate; negatives impossible
+  const complete = (p) => dims.every(({ key }) => validValue(key, p[key]));
   return points.map((p) => {
     if (!complete(p)) return { ...p, paretoState: "INCOMPARABLE", paretoOptimal: false,
       note: "missing dimensions: strict dominance cannot be established" };
@@ -207,8 +262,20 @@ export function telemetryStatus(sample) {
 // Returns { provenance: "NOT_AVAILABLE", reason } when no GPU/tool exists.
 export async function captureNvidiaTelemetry(opts = {}) {
   const { execFile } = await import("node:child_process");
-  const executable = opts.executable ||
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const name = opts.executable ||
     (process.platform === "win32" ? "nvidia-smi.exe" : "nvidia-smi");
+  // Resolve identity: absolute path as given, else search PATH; hash file.
+  let resolved = null;
+  const candidates = path.isAbsolute(name) ? [name]
+    : (process.env.PATH || "").split(path.delimiter).map((d) => path.join(d, name));
+  for (const c of candidates) { try { fs.accessSync(c, fs.constants.X_OK); resolved = c; break; } catch {} }
+  if (!resolved) return { provenance: "NOT_AVAILABLE",
+    reason: "nvidia-smi executable not found on PATH (identity unverifiable)" };
+  let executableSha256 = null;
+  try { executableSha256 = sha256(fs.readFileSync(resolved)); } catch {}
+  const executable = resolved;
   const args = ["--query-gpu=name,uuid,driver_version,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw",
                 "--format=csv,noheader,nounits"];
   return new Promise((resolve) => {
@@ -223,7 +290,8 @@ export async function captureNvidiaTelemetry(opts = {}) {
         const f = raw.trim().split("\n")[0].split(",").map((x) => x.trim());
         const fields = [f[4], f[5], f[6], f[7]].filter((v) => v && v !== "[N/A]").length;
         resolve({
-          provenance: "LIVE_CAPTURED", executable, args,
+          provenance: "LIVE_CAPTURED", executable, resolvedExecutablePath: resolved,
+          executableSha256, args,
           exitCode: error ? (error.code ?? 1) : 0,
           capturedAt: new Date().toISOString(),
           rawOutput: raw, rawOutputSha256: sha256(raw),
