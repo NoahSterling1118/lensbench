@@ -52,6 +52,15 @@
       <label><span data-i18n="maxTokens">Max tokens</span><input id="maxTokens" type="number" min="1" max="128000" step="1" value="1024"></label>
     </div>
     <label class="check"><input id="stream" type="checkbox" checked> <span data-i18n="streaming">Streaming</span></label>
+    <div class="row">
+      <label><span data-i18n="apiStyle">API style</span>
+        <select id="apiStyle">
+          <option value="chat">Chat Completions</option>
+          <option value="responses">Responses API</option>
+        </select></label>
+      <label><span data-i18n="timeout">Timeout (seconds)</span>
+        <input id="timeoutSec" type="number" min="5" max="600" step="5" value="120"></label>
+    </div>
     <p class="note" data-i18n="keyNote">Your key stays in this tab's memory only — never saved, logged, or sent anywhere except the endpoint you choose. API usage may cost money; check your provider's pricing.</p>
     <p class="note" data-i18n="demoNote">Demo mode uses local simulated responses, clearly labelled. Simulated results never count as real model scores.</p>
   </aside>
@@ -142,6 +151,16 @@
             <input id="importCases" type="file" accept="application/json,.json"></label>
         </div>
         <p id="importStatus" class="note"></p>
+        <div class="row">
+          <label><span data-i18n="repeats">Repeats per case (pass^k reliability)</span>
+            <select id="repeats"><option value="1">1</option><option value="3">3</option><option value="5">5</option></select></label>
+          <label><span data-i18n="seed">Seed (recorded in report)</span>
+            <input id="seed" type="number" value="42"></label>
+        </div>
+        <div class="row">
+          <button id="toolRun" data-i18n="runTools">Run tool-calling suite (12 simulated tools)</button>
+        </div>
+        <div id="toolResult"></div>
         <div id="compareResult"></div>
         <div class="btnrow">
           <button id="benchRun" class="primary" data-i18n="runBenchmark">Run benchmark</button>
@@ -162,6 +181,7 @@
         <h2 data-i18n="dashTitle">Performance dashboard</h2>
         <p class="note" data-i18n="dashNote">From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.</p>
         <div id="dashStats" class="stats"></div>
+        <div id="historyList"></div>
         <h3 data-i18n="byCategory">Pass rate by category</h3>
         <div id="dashCats"></div>
         <h3 data-i18n="errorKinds">Error categories</h3>

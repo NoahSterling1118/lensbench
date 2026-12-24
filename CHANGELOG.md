@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 — 2026-12-23
+
+- Responses API mode (official shapes: `store:false`, typed output items,
+  `response.output_text.delta` / function-call streaming events) alongside
+  Chat Completions; per-request timeout setting; richer error kinds + request IDs
+- Tool-calling evaluation suite: 12 isolated simulated-tool cases (selection,
+  argument schema/value checks, irrelevance, injection-forbidden tool)
+- Benchmark dataset v1.1.0: 120 cases, new `security` category (prompt
+  injection, canary leakage, secret redaction, consistency)
+- Statistics: Wilson 95% confidence intervals, repeats per case with pass^k
+  reliability, seed recorded in reports, run-history regression snapshots
+- Cost estimation from documented list prices only (unknown models: N/A)
+- Grok preset endpoint updated to `https://api.grok.com/v1` per current
+  official examples (editable; see research/grok-ecosystem-2026-12.md)
+- Research records: Grok ecosystem + evaluation science (Dec 2026)
+- Tests: 23/23
+
 ## 1.1.0 — 2026-12-23
 
 - Provider presets: Grok (xAI), OpenAI, OpenRouter, Ollama (local), Custom

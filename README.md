@@ -26,10 +26,10 @@ Serious LLM evaluation tools usually need Python, a server, an account, or a pro
 | Area | What it does |
 | --- | --- |
 | **Playground** | Model + parameter controls, streaming output, TTFT/latency/token readout, request cancellation, JSON export |
-| **Grok integration** | Preset for the xAI API (`https://api.x.ai/v1`, OpenAI-compatible chat completions, SSE streaming); presets for OpenAI, OpenRouter, and local Ollama; any OpenAI-compatible endpoint works too |
+| **Grok integration** | Preset for the Grok API (`https://api.grok.com/v1`); Chat Completions **and Responses API** modes with SSE streaming, tool calling, timeouts; presets for OpenAI, OpenRouter, and local Ollama; any OpenAI-compatible endpoint works too |
 | **Prompt Lab** | Prompt versioning, `{{variable}}` templates, side-by-side comparison of versions on identical inputs |
 | **Structured Output Validator** | Paste a JSON Schema + model output (or ask the model to produce it) and get field-level errors: missing, type, enum, range, pattern, unexpected fields |
-| **Benchmark Suite** | 108 original, reproducible cases across reasoning, extraction, structured output, multilingual, instruction following, and edge cases; programmatic checkers + clearly-flagged manual-review cases; import your own cases (JSON) and A/B-compare two models |
+| **Benchmark Suite** | 108 original, reproducible cases across reasoning, extraction, structured output, multilingual, instruction following, and edge cases; programmatic checkers + clearly-flagged manual-review cases; import your own cases (JSON), A/B-compare two models, repeat cases for pass^k reliability with Wilson confidence intervals, and run a 12-case simulated tool-calling suite |
 | **Performance Dashboard** | Pass rate, success rate, latency p50/p95, TTFT, tokens, per-category bars, error taxonomy |
 | **Failure Analysis & Reports** | Filterable failures with prompts/outputs/checks; export Markdown / JSON / CSV reports with environment, model, parameters, benchmark version, and reproduction steps — ready to attach to a developer-feedback issue. Reports are never sent automatically. |
 | **UI** | English / 简体中文， dark / light themes, responsive for desktop, tablet, and phone, keyboard shortcut (Ctrl/Cmd+Enter to run) |
@@ -58,7 +58,7 @@ With `XAI_API_KEY` set, the key never enters the browser at all. Without it, the
 ## Using Grok
 
 1. Get an API key from the [xAI console](https://console.x.ai/) (API usage is billed by xAI; check their pricing — LensBench itself is free).
-2. In LensBench choose **Grok API** mode (endpoint preset `https://api.x.ai/v1`), pick a model (e.g. `grok-4.7`), paste your key.
+2. In LensBench choose **Grok API** mode (endpoint preset `https://api.grok.com/v1`; choose Chat Completions or Responses API style), pick a model (e.g. `grok-4.7`), paste your key.
 3. If your browser blocks the direct call (CORS), use Option C above.
 
 Model names and parameters follow the official xAI documentation; see [research/grok-builders-and-api.md](research/grok-builders-and-api.md) for the sources used. The chat-completions interface is OpenAI-compatible, so other providers work via Custom mode.

@@ -18,7 +18,7 @@
       runBenchmark:"Run benchmark", dashTitle:"Performance dashboard", dashNote:"From your latest benchmark run in this tab. Metrics the provider does not report show N/A — never invented.",
       byCategory:"Pass rate by category", errorKinds:"Error categories", reportsTitle:"Failure analysis & feedback reports", filter:"Filter",
       reportsNote:"Reports include environment, model, parameters, benchmark version, failures and reproduction steps — ready to attach to a developer feedback issue. LensBench never sends reports anywhere automatically.",
-      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)" },
+      footer:"Open source (MIT). Not affiliated with xAI or Grok.", compareModel:"Compare with model B (optional, same endpoint/key)", importCases:"Import custom cases (JSON file)", apiStyle:"API style", timeout:"Timeout (seconds)", repeats:"Repeats per case (pass^k reliability)", seed:"Seed (recorded in report)", runTools:"Run tool-calling suite (12 simulated tools)" },
     zh: { tagline:"AI 评测与开发者实验场", connection:"连接设置", mode:"模式", endpoint:"接口地址",
       apiKey:"API 密钥（仅存内存，永不保存）", model:"模型", temperature:"温度", maxTokens:"最大 token", streaming:"流式输出",
       keyNote:"密钥仅保存在本标签页内存中——不保存、不记日志，只发送到你选择的接口。API 使用可能产生费用，请查看服务商定价。",
@@ -32,7 +32,7 @@
       runBenchmark:"运行基准测试", dashTitle:"性能面板", dashNote:"来自本标签页最近一次基准测试。服务商未报告的指标显示 N/A——绝不编造。",
       byCategory:"各类别通过率", errorKinds:"错误类别", reportsTitle:"失败分析与反馈报告", filter:"筛选",
       reportsNote:"报告包含环境、模型、参数、测试集版本、失败案例与复现步骤，可直接附到开发者反馈中。LensBench 绝不自动发送报告。",
-      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）" }
+      footer:"开源（MIT）。与 xAI / Grok 无隶属关系。", compareModel:"与模型 B 对比（可选，同一接口/密钥）", importCases:"导入自定义案例（JSON 文件）", apiStyle:"API 风格", timeout:"超时（秒）", repeats:"每案例重复次数（pass^k 可靠性）", seed:"随机种子（记入报告）", runTools:"运行工具调用套件（12 个模拟工具）" }
   };
   var lang = localStorage.getItem("lb-lang") || "en";
   var theme = localStorage.getItem("lb-theme") || "dark";
@@ -42,7 +42,7 @@
   function settings() {
     return { mode: $("mode").value, endpoint: $("endpoint").value.replace(/\/$/, ""), apiKey: $("apiKey").value,
       model: $("model").value.trim(), temperature: parseFloat($("temperature").value), maxTokens: parseInt($("maxTokens").value, 10),
-      stream: $("stream").checked };
+      stream: $("stream").checked, apiStyle: $("apiStyle").value, timeoutSec: parseInt($("timeoutSec").value, 10) || 120 };
   }
   function applyLang() {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
@@ -83,36 +83,48 @@
           if (opts.onToken) opts.onToken(text.slice(0, i));
           if (i >= text.length) {
             clearInterval(timer);
-            resolve({ text: text, latencyMs: performance.now() - started, ttftMs: ttft, usage: null, model: "demo-simulator", mode: "demo" });
+            resolve({ text: text, toolCalls: opts.tools ? LB.demoToolCall(userMsg ? userMsg.content : "") : [], latencyMs: performance.now() - started, ttftMs: ttft, usage: null, model: opts.model || "demo-simulator", mode: "demo" });
           }
         }, 30);
       });
     }
-    if (!s.apiKey) return Promise.reject(new Error("Enter your API key first (it stays in memory only)."));
+    if (!s.apiKey && s.mode !== "ollama") return Promise.reject(new Error("Enter your API key first (it stays in memory only)."));
     if (!s.model && !opts.model) return Promise.reject(new Error("Enter a model name."));
+    var timeoutCtl = new AbortController();
+    var timer = setTimeout(function () { timeoutCtl.abort(new Error("Request timed out after " + s.timeoutSec + "s")); }, s.timeoutSec * 1000);
+    var signal = opts.signal ? AbortSignal.any([opts.signal, timeoutCtl.signal]) : timeoutCtl.signal;
+    var done = function (v) { clearTimeout(timer); return v; };
+    if (s.apiStyle === "responses") return callResponses(s, messages, opts, signal, started).then(done, function (e) { clearTimeout(timer); throw e; });
     var body = { model: opts.model || s.model, messages: messages, temperature: s.temperature, max_tokens: s.maxTokens, stream: !!s.stream };
     if (s.stream) body.stream_options = { include_usage: true };
+    if (opts.tools && opts.tools.length) {
+      body.tools = opts.tools.map(function (t) { return { type: "function", function: { name: t.name, description: t.description || "", parameters: t.parameters } }; });
+      body.tool_choice = "auto";
+    }
     return fetch(s.endpoint + "/chat/completions", {
-      method: "POST", signal: opts.signal,
+      method: "POST", signal: signal,
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + s.apiKey },
       body: JSON.stringify(body)
     }).then(function (res) {
       if (!res.ok) return res.text().then(function (txt) {
         var e = new Error("HTTP " + res.status + ": " + txt.slice(0, 300));
-        e.kind = res.status === 401 || res.status === 403 ? "auth" : res.status === 429 ? "rate_limit" : "http_" + res.status;
+        e.kind = res.status === 401 || res.status === 403 ? "auth" : res.status === 429 ? "rate_limit" : res.status >= 500 ? "server_error" : "http_" + res.status;
+        e.requestId = res.headers.get("x-request-id") || null;
         throw e;
       });
       if (!s.stream || !res.body) {
         return res.json().then(function (j) {
-          var text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || "";
+          var msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+          var text = msg.content || "";
           if (opts.onToken) opts.onToken(text);
-          return { text: text, latencyMs: performance.now() - started, ttftMs: null, usage: j.usage || null, model: j.model || s.model, mode: s.mode };
+          return { text: text, toolCalls: LB.parseChatToolCalls(msg), latencyMs: performance.now() - started, ttftMs: null, usage: LB.normalizeUsage(j.usage), model: j.model || s.model, mode: s.mode };
         });
       }
-      var reader = res.body.getReader(), decoder = new TextDecoder(), buf = "", text = "", usage = null, model = s.model;
+      var reader = res.body.getReader(), decoder = new TextDecoder(), buf = "", text = "", usage = null, model = s.model, toolAcc = {};
       function pump() {
         return reader.read().then(function (r) {
-          if (r.done) return { text: text, latencyMs: performance.now() - started, ttftMs: ttft, usage: usage, model: model, mode: s.mode };
+          if (r.done) return { text: text, toolCalls: Object.keys(toolAcc).sort().map(function (k) { return toolAcc[k]; }),
+                latencyMs: performance.now() - started, ttftMs: ttft, usage: LB.normalizeUsage(usage), model: model, mode: s.mode };
           buf += decoder.decode(r.value, { stream: true });
           var lines = buf.split("\n"); buf = lines.pop();
           lines.forEach(function (line) {
@@ -125,6 +137,11 @@
               if (j.model) model = j.model;
               if (j.usage) usage = j.usage;
               var delta = j.choices && j.choices[0] && j.choices[0].delta;
+              ((delta && delta.tool_calls) || []).forEach(function (tc) {
+                var slot = toolAcc[tc.index || 0] = toolAcc[tc.index || 0] || { name: "", arguments: "", callId: tc.id || null };
+                if (tc.function && tc.function.name) slot.name += tc.function.name;
+                if (tc.function && tc.function.arguments) slot.arguments += tc.function.arguments;
+              });
               var piece = delta && (delta.content || "");
               if (piece) { if (ttft === null) ttft = performance.now() - started; text += piece; if (opts.onToken) opts.onToken(text); }
             } catch (e) { /* ignore partial frames */ }
@@ -133,10 +150,78 @@
         });
       }
       return pump();
-    }).catch(function (e) {
+    }).then(done).catch(function (e) {
+      clearTimeout(timer);
+      if (/timed out/i.test(e.message || "")) { e.kind = "timeout"; throw e; }
       if (e.name === "AbortError") throw e;
       if (!e.kind) e.kind = /failed to fetch|network/i.test(e.message) ? "network_or_cors" : "unknown";
       if (e.kind === "network_or_cors") e.message += " — the endpoint may block browser CORS; use the local proxy (node server.mjs) instead.";
+      throw e;
+    });
+  }
+
+  function callResponses(s, messages, opts, signal, started) {
+    var ttft = null;
+    var body = LB.buildResponsesBody({ model: opts.model || s.model, messages: messages,
+      temperature: s.temperature, maxTokens: s.maxTokens, stream: s.stream, tools: opts.tools });
+    return fetch(s.endpoint + "/responses", {
+      method: "POST", signal: signal,
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + s.apiKey },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      if (!res.ok) return res.text().then(function (txt) {
+        var e = new Error("HTTP " + res.status + ": " + txt.slice(0, 300));
+        e.kind = res.status === 401 || res.status === 403 ? "auth" : res.status === 429 ? "rate_limit" : res.status >= 500 ? "server_error" : "http_" + res.status;
+        e.requestId = res.headers.get("x-request-id") || null;
+        throw e;
+      });
+      if (!s.stream || !res.body) {
+        return res.json().then(function (j) {
+          var parsed = LB.parseResponsesOutput(j);
+          if (opts.onToken) opts.onToken(parsed.text);
+          return { text: parsed.text, toolCalls: parsed.toolCalls, latencyMs: performance.now() - started,
+                   ttftMs: null, usage: parsed.usage, model: parsed.model || s.model, mode: s.mode };
+        });
+      }
+      var reader = res.body.getReader(), decoder = new TextDecoder(), buf = "", text = "", usage = null, model = s.model, toolAcc = {};
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) return { text: text, toolCalls: Object.keys(toolAcc).sort().map(function (k) { return toolAcc[k]; }),
+            latencyMs: performance.now() - started, ttftMs: ttft, usage: LB.normalizeUsage(usage), model: model, mode: s.mode };
+          buf += decoder.decode(r.value, { stream: true });
+          var lines = buf.split("\n"); buf = lines.pop();
+          lines.forEach(function (line) {
+            line = line.trim();
+            if (!line.startsWith("data:")) return;
+            var data = line.slice(5).trim();
+            if (data === "[DONE]") return;
+            try {
+              var j = JSON.parse(data);
+              if (j.type === "response.output_text.delta" && j.delta) {
+                if (ttft === null) ttft = performance.now() - started;
+                text += j.delta; if (opts.onToken) opts.onToken(text);
+              } else if (j.type === "response.output_item.added" && j.item && j.item.type === "function_call") {
+                toolAcc[j.output_index || 0] = { name: j.item.name || "", arguments: j.item.arguments || "", callId: j.item.call_id || null };
+              } else if (j.type === "response.function_call_arguments.delta") {
+                var slot = toolAcc[j.output_index || 0] = toolAcc[j.output_index || 0] || { name: "", arguments: "", callId: null };
+                slot.arguments += j.delta || "";
+              } else if ((j.type === "response.completed" || j.type === "response.incomplete") && j.response) {
+                if (j.response.usage) usage = j.response.usage;
+                if (j.response.model) model = j.response.model;
+                var parsed = LB.parseResponsesOutput(j.response);
+                if (parsed.toolCalls.length) parsed.toolCalls.forEach(function (tc, idx) { toolAcc[idx] = tc; });
+                if (!text && parsed.text) { text = parsed.text; if (opts.onToken) opts.onToken(text); }
+              }
+            } catch (e) { /* ignore partial frames */ }
+          });
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function (e) {
+      if (/timed out/i.test(e.message || "")) { e.kind = "timeout"; throw e; }
+      if (e.name === "AbortError") throw e;
+      if (!e.kind) e.kind = /failed to fetch|network/i.test(e.message) ? "network_or_cors" : "unknown";
       throw e;
     });
   }
@@ -269,6 +354,11 @@
       else { selectedCats.add(c); chip.classList.add("on"); }
     });
   });
+  function costCard(s, meta) {
+    if (!meta || meta.mode === "demo" || !s.tokens) return "N/A";
+    var c = LB.estimateCost(meta.model, { prompt_tokens: s.tokens.prompt, completion_tokens: s.tokens.completion });
+    return c ? "$" + c.usd.toFixed(4) : "N/A";
+  }
   function statCards(s, meta) {
     var pct = function (v) { return v === null ? "N/A" : (v * 100).toFixed(1) + "%"; };
     var ms = function (v) { return v === null || v === undefined ? "N/A" : Math.round(v) + " ms"; };
@@ -280,6 +370,9 @@
       [ms(s.ttft && s.ttft.p50), "TTFT p50"],
       [s.tokens ? (s.tokens.prompt + s.tokens.completion) : "N/A", "Total tokens"],
       [s.manual, "Manual review"],
+      [s.passCI ? (s.passCI.low * 100).toFixed(0) + "–" + (s.passCI.high * 100).toFixed(0) + "%" : "N/A", "Pass rate 95% CI (Wilson)"],
+      [s.passAllRepeats ? (s.passAllRepeats.value * 100).toFixed(0) + "%" : "N/A", "pass^k (all repeats)"],
+      [costCard(s, meta), "Est. cost (documented prices)"],
       [meta && meta.mode === "demo" ? "DEMO" : (meta ? meta.model : "—"), "Model / mode"]
     ].map(function (x) { return '<div class="stat"><b>' + esc(x[0]) + "</b><span>" + esc(x[1]) + "</span></div>"; }).join("");
   }
@@ -287,6 +380,7 @@
     if (!benchRuns.length) { $("dashStats").innerHTML = '<p class="note">Run the benchmark first.</p>'; return; }
     var s = LB.summarizeRuns(benchRuns);
     $("dashStats").innerHTML = statCards(s, benchMeta);
+    renderHistory();
     $("dashCats").innerHTML = Object.keys(s.byCategory).sort().map(function (cat) {
       var c = s.byCategory[cat], rate = c.scored ? c.passed / c.scored : null;
       return '<div class="bar-row"><span>' + esc(cat) + '</span><span class="bar"><i style="width:' + (rate === null ? 0 : rate * 100) + '%"></i></span><span>' +
@@ -330,13 +424,16 @@
   });
   $("benchCancel").addEventListener("click", function () { benchAbort = true; if (aborter) aborter.abort(); });
   $("benchRun").addEventListener("click", function () {
-    var cases = BENCH.CASES.filter(function (c) { return selectedCats.has(c.category); }).concat(customCases);
-    if (!cases.length) { $("benchProgress").textContent = "Select at least one category."; return; }
+    var baseCases = BENCH.CASES.filter(function (c) { return selectedCats.has(c.category); }).concat(customCases);
+    if (!baseCases.length) { $("benchProgress").textContent = "Select at least one category."; return; }
+    var repeats = parseInt($("repeats").value, 10) || 1;
+    var cases = [];
+    for (var rIdx = 0; rIdx < repeats; rIdx++) cases = cases.concat(baseCases);
     var s = settings();
     benchRuns = []; benchAbort = false;
     benchMeta = { generatedAt: new Date().toISOString(), mode: s.mode, model: s.mode === "demo" ? "demo-simulator" : s.model,
       endpoint: s.mode === "demo" ? "local simulator" : s.endpoint, temperature: s.temperature, maxTokens: s.maxTokens,
-      benchmarkVersion: BENCH.BENCHMARK_VERSION };
+      benchmarkVersion: BENCH.BENCHMARK_VERSION, apiStyle: s.apiStyle, repeats: repeats, seed: parseInt($("seed").value, 10) };
     $("benchRun").disabled = true; $("benchCancel").disabled = false;
     $("benchTable").querySelector("tbody").innerHTML = "";
     var i = 0;
@@ -346,6 +443,7 @@
         $("benchProgress").textContent = (benchAbort ? "Cancelled at " : "Done: ") + benchRuns.length + "/" + cases.length +
           (s.mode === "demo" ? " · DEMO simulated — not a real model score" : "");
         $("benchSummary").innerHTML = statCards(LB.summarizeRuns(benchRuns), benchMeta);
+        saveHistory();
         renderDashboard();
         var modelB = $("compareModel").value.trim();
         if (modelB && !benchAbort && !benchMeta._compared) {
@@ -423,6 +521,59 @@
       })();
     });
   }
+
+  function saveHistory() {
+    if (!benchRuns.length || benchAbort) return;
+    var sum = LB.summarizeRuns(benchRuns);
+    var hist = [];
+    try { hist = JSON.parse(localStorage.getItem("lb-history") || "[]"); } catch (e) { hist = []; }
+    hist.unshift({ at: benchMeta.generatedAt, model: benchMeta.model, mode: benchMeta.mode,
+      apiStyle: benchMeta.apiStyle, benchmarkVersion: benchMeta.benchmarkVersion,
+      total: sum.total, passRate: sum.passRate,
+      ci: sum.passCI ? [sum.passCI.low, sum.passCI.high] : null,
+      latencyP50: sum.latency ? sum.latency.p50 : null });
+    localStorage.setItem("lb-history", JSON.stringify(hist.slice(0, 20)));
+  }
+  function renderHistory() {
+    var hist = [];
+    try { hist = JSON.parse(localStorage.getItem("lb-history") || "[]"); } catch (e) { hist = []; }
+    if (!hist.length) { $("historyList").innerHTML = ""; return; }
+    $("historyList").innerHTML = "<h3>Run history (regression, stored locally)</h3>" + hist.map(function (h) {
+      return '<div class="bar-row"><span>' + esc(h.at.slice(0, 16).replace("T", " ")) + "</span><span>" +
+        esc(h.model) + (h.mode === "demo" ? " (DEMO)" : "") + " · bench v" + esc(h.benchmarkVersion) + "</span><span>" +
+        (h.passRate === null ? "N/A" : (h.passRate * 100).toFixed(1) + "%") +
+        (h.ci ? " [" + (h.ci[0] * 100).toFixed(0) + "–" + (h.ci[1] * 100).toFixed(0) + "%]" : "") +
+        " · n=" + h.total + "</span></div>";
+    }).join("");
+  }
+
+  // ---- Tool-calling suite (isolated simulated tools; nothing executes) ----
+  $("toolRun").addEventListener("click", function () {
+    var s = settings();
+    $("toolRun").disabled = true;
+    var results = [], i = 0;
+    $("toolResult").innerHTML = '<p class="note">Running tool suite…</p>';
+    (function step() {
+      if (i >= BENCH.TOOL_CASES.length) {
+        $("toolRun").disabled = false;
+        var passed = results.filter(function (r) { return r.pass; }).length;
+        var ci = LB.wilsonInterval(passed, results.length);
+        $("toolResult").innerHTML = "<h3>Tool-calling: " + passed + "/" + results.length +
+          (ci ? " · 95% CI " + (ci.low * 100).toFixed(0) + "–" + (ci.high * 100).toFixed(0) + "%" : "") +
+          (s.mode === "demo" ? " · DEMO simulated" : "") + "</h3>" +
+          results.map(function (r) {
+            return '<div class="bar-row"><span>' + esc(r.id) + '</span><span>' + esc(r.detail) +
+              '</span><span>' + (r.pass ? "PASS" : "FAIL") + "</span></div>";
+          }).join("");
+        return;
+      }
+      var c = BENCH.TOOL_CASES[i++];
+      callModel([{ role: "user", content: c.prompt }], { tools: c.tools })
+        .then(function (r) { var chk = LB.checkToolCall(c, r.toolCalls || []); results.push({ id: c.id, pass: chk.pass, detail: chk.detail }); })
+        .catch(function (e) { results.push({ id: c.id, pass: false, detail: "error: " + e.message }); })
+        .finally(step);
+    })();
+  });
 
   // ---- Report downloads ----
   function needRuns() { if (!benchRuns.length) { alert("Run the benchmark first."); return false; } return true; }

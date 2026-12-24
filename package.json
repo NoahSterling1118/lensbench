@@ -1,6 +1,6 @@
 {
   "name": "lensbench",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Open-source AI evaluation and developer playground for reproducible model testing, structured output validation, and performance analysis.",
   "license": "MIT",
   "author": "Ethan Yin",

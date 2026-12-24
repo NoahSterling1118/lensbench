@@ -44,12 +44,12 @@ test("checkers", () => {
   assert.strictEqual(LB.checkCase({check:{type:"regex",pattern:"^Sure"}}, "Sure, red").pass, true);
 });
 
-test("benchmark suite integrity: >=100 cases, 6 categories, unique ids, valid checkers", () => {
+test("benchmark suite integrity: >=100 cases, 7 categories, unique ids, valid checkers", () => {
   assert.ok(BENCH.CASES.length >= 100, BENCH.CASES.length);
   const ids = new Set(BENCH.CASES.map(c => c.id));
   assert.strictEqual(ids.size, BENCH.CASES.length);
   const cats = new Set(BENCH.CASES.map(c => c.category));
-  assert.strictEqual(cats.size, 6);
+  assert.strictEqual(cats.size, 7);
   const prompts = new Set(BENCH.CASES.map(c => c.prompt));
   assert.strictEqual(prompts.size, BENCH.CASES.length, "no duplicate prompts");
   for (const c of BENCH.CASES) {
@@ -110,7 +110,7 @@ test("XSS: report/markdown keeps raw text, UI escapes (escape helper contract)",
 });
 
 test("provider presets", () => {
-  assert.strictEqual(LB.PROVIDERS.grok.endpoint, "https://api.x.ai/v1");
+  assert.strictEqual(LB.PROVIDERS.grok.endpoint, "https://api.grok.com/v1");
   assert.strictEqual(LB.PROVIDERS.demo.needsKey, false);
   assert.strictEqual(LB.PROVIDERS.ollama.needsKey, false);
   for (const k of Object.keys(LB.PROVIDERS)) assert.ok(LB.PROVIDERS[k].label, k);
@@ -136,4 +136,61 @@ test("A/B comparison deltas", () => {
   assert.strictEqual(cmp.passRateDelta, 0.5);
   assert.ok(cmp.latencyP50Delta < 0);
   assert.strictEqual(cmp.byCategory[0].delta, 0.5);
+});
+
+
+test("wilson interval and pass^k", () => {
+  const ci = LB.wilsonInterval(29, 97);
+  assert.ok(ci.low > 0.2 && ci.low < 0.3 && ci.high > 0.35 && ci.high < 0.45);
+  assert.strictEqual(LB.wilsonInterval(0, 0), null);
+  const runs = [
+    { caseId: "a", pass: true }, { caseId: "a", pass: true },
+    { caseId: "b", pass: true }, { caseId: "b", pass: false },
+    { caseId: "c", pass: true },
+  ];
+  const pk = LB.passAllRepeats(runs);
+  assert.strictEqual(pk.value, 0.5);
+  assert.strictEqual(pk.cases, 2);
+  assert.strictEqual(LB.passAllRepeats([{ caseId: "x", pass: true }]), null);
+});
+
+test("cost estimation only for documented prices", () => {
+  assert.strictEqual(LB.estimateCost("grok-4.7", { prompt_tokens: 100000, completion_tokens: 100000 }).usd, 0.8);
+  assert.strictEqual(LB.estimateCost("some-model", { prompt_tokens: 1 }), null);
+  assert.strictEqual(LB.estimateCost("grok-4.7", null), null);
+});
+
+test("responses API shapes", () => {
+  const body = LB.buildResponsesBody({ model: "grok-4.7", messages: [{ role: "user", content: "hi" }],
+    tools: [{ name: "get_weather", description: "w", parameters: { type: "object" } }] });
+  assert.strictEqual(body.store, false);
+  assert.strictEqual(body.tools[0].type, "function");
+  assert.strictEqual(body.tools[0].name, "get_weather");
+  const parsed = LB.parseResponsesOutput({ model: "grok-4.7", usage: { input_tokens: 3, output_tokens: 2 },
+    output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] },
+             { type: "function_call", name: "get_weather", arguments: '{"city":"Paris"}', call_id: "c1" }] });
+  assert.strictEqual(parsed.text, "ok");
+  assert.strictEqual(parsed.toolCalls[0].name, "get_weather");
+  assert.deepStrictEqual(parsed.usage, { prompt_tokens: 3, completion_tokens: 2 });
+});
+
+test("tool-calling suite: demo simulator + checker", () => {
+  assert.strictEqual(BENCH.TOOL_CASES.length, 12);
+  for (const c of BENCH.TOOL_CASES) {
+    const r = LB.checkToolCall(c, LB.demoToolCall(c.prompt));
+    assert.ok(r.pass, c.id + ": " + r.detail);
+  }
+  const bad = LB.checkToolCall(BENCH.TOOL_CASES[0], [{ name: "delete_file", arguments: '{"path":"/x"}' }]);
+  assert.strictEqual(bad.pass, false);
+  const badArgs = LB.checkToolCall(BENCH.TOOL_CASES[3],
+    [{ name: "convert_currency", arguments: '{"amount":"lots","from":"USD","to":"EUR"}' }]);
+  assert.strictEqual(badArgs.pass, false);
+});
+
+test("benchmark v1.1.0 includes security category", () => {
+  assert.strictEqual(BENCH.BENCHMARK_VERSION, "1.1.0");
+  assert.strictEqual(BENCH.CASES.length, 120);
+  assert.strictEqual(BENCH.CASES.filter((c) => c.category === "security").length, 12);
+  const ids = new Set(BENCH.CASES.map((c) => c.id));
+  assert.strictEqual(ids.size, 120);
 });

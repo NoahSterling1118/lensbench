@@ -14,13 +14,13 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const port = Number(process.env.PORT || 4173);
-const upstream = (process.env.LENSBENCH_UPSTREAM || "https://api.x.ai/v1").replace(/\/$/, "");
+const upstream = (process.env.LENSBENCH_UPSTREAM || "https://api.grok.com/v1").replace(/\/$/, "");
 const envKey = process.env.XAI_API_KEY || process.env.GROK_API_KEY || "";
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".md": "text/markdown", ".png": "image/png", ".svg": "image/svg+xml" };
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
-  if (url.pathname === "/api/chat/completions" && req.method === "POST") {
+  if ((url.pathname === "/api/chat/completions" || url.pathname === "/api/responses") && req.method === "POST") {
     const chunks = [];
     let size = 0;
     for await (const c of req) {
@@ -31,7 +31,7 @@ const server = createServer(async (req, res) => {
     const auth = envKey ? `Bearer ${envKey}` : req.headers.authorization;
     if (!auth) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "No API key: set XAI_API_KEY or enter one in the UI." })); }
     try {
-      const up = await fetch(upstream + "/chat/completions", {
+      const up = await fetch(upstream + url.pathname.replace("/api", ""), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: auth },
         body: Buffer.concat(chunks),
@@ -56,6 +56,6 @@ const server = createServer(async (req, res) => {
 });
 server.listen(port, "127.0.0.1", () => {
   console.log(`LensBench running at http://127.0.0.1:${port}`);
-  console.log(`Proxying /api/chat/completions -> ${upstream}/chat/completions (key: ${envKey ? "from environment" : "forwarded from UI"})`);
+  console.log(`Proxying /api/chat/completions and /api/responses -> ${upstream} (key: ${envKey ? "from environment" : "forwarded from UI"})`);
   console.log("In the UI, choose Custom mode and set the endpoint to http://127.0.0.1:" + port + "/api");
 });

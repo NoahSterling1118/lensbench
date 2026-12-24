@@ -163,6 +163,8 @@
       latency: lat.length ? { p50: percentile(lat, 50), p95: percentile(lat, 95), mean: lat.reduce(function (a, b) { return a + b; }, 0) / lat.length } : null,
       ttft: ttft.length ? { p50: percentile(ttft, 50), p95: percentile(ttft, 95) } : null,
       tokens: tokens.reported ? tokens : null,
+      passCI: wilsonInterval(passed.length, scored.length),
+      passAllRepeats: passAllRepeats(runs),
       byCategory: byCategory, errorKinds: errorKinds
     };
   }
@@ -267,7 +269,7 @@
   // ---------- Provider presets (public OpenAI-compatible endpoints) ----------
   var PROVIDERS = {
     demo:       { label: "Demo (simulated, no key)", endpoint: "", model: "demo-simulator", needsKey: false },
-    grok:       { label: "Grok API (xAI)", endpoint: "https://api.x.ai/v1", model: "grok-4.7", needsKey: true },
+    grok:       { label: "Grok API (xAI)", endpoint: "https://api.grok.com/v1", model: "grok-4.7", needsKey: true },
     openai:     { label: "OpenAI", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini", needsKey: true },
     openrouter: { label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", needsKey: true },
     ollama:     { label: "Ollama (local)", endpoint: "http://127.0.0.1:11434/v1", model: "llama3.1", needsKey: false },
@@ -313,7 +315,142 @@
     };
   }
 
-  var api = { PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
+
+  // ---------- Statistics: Wilson score interval & pass^k ----------
+  function wilsonInterval(passed, scored, z) {
+    if (!scored) return null;
+    z = z || 1.96;
+    var phat = passed / scored, z2 = z * z;
+    var denom = 1 + z2 / scored;
+    var centre = (phat + z2 / (2 * scored)) / denom;
+    var margin = z * Math.sqrt((phat * (1 - phat) + z2 / (4 * scored)) / scored) / denom;
+    return { low: Math.max(0, centre - margin), high: Math.min(1, centre + margin), n: scored };
+  }
+  // pass^k: fraction of distinct cases that passed on EVERY scored repeat.
+  function passAllRepeats(runs) {
+    var byCase = {};
+    runs.forEach(function (r) {
+      if (r.pass !== true && r.pass !== false) return;
+      byCase[r.caseId] = byCase[r.caseId] || { n: 0, all: true };
+      byCase[r.caseId].n++;
+      if (r.pass !== true) byCase[r.caseId].all = false;
+    });
+    var ids = Object.keys(byCase);
+    if (!ids.length) return null;
+    var repeated = ids.filter(function (id) { return byCase[id].n > 1; });
+    if (!repeated.length) return null;
+    return { value: repeated.filter(function (id) { return byCase[id].all; }).length / repeated.length,
+             cases: repeated.length, repeats: Math.max.apply(null, repeated.map(function (id) { return byCase[id].n; })) };
+  }
+
+  // ---------- Cost estimation (documented list prices only; else N/A) ----------
+  // Source: official xAI/Grok docs pricing page, checked 2026-12-23 (see research/).
+  var PRICING = {
+    "grok-4.7": { inputPer1M: 2.0, outputPer1M: 6.0, note: "official list price, 2026-12-23; doubles above 200k prompt tokens" }
+  };
+  function estimateCost(model, usage) {
+    var price = PRICING[model];
+    if (!price || !usage) return null;
+    var pin = usage.prompt_tokens != null ? usage.prompt_tokens : usage.input_tokens;
+    var pout = usage.completion_tokens != null ? usage.completion_tokens : usage.output_tokens;
+    if (pin == null && pout == null) return null;
+    var mult = pin > 200000 ? 2 : 1;
+    return { usd: ((pin || 0) * price.inputPer1M + (pout || 0) * price.outputPer1M) / 1e6 * mult,
+             note: price.note + (mult === 2 ? "; long-context multiplier applied" : "") };
+  }
+
+  // ---------- Responses API shapes (official docs, checked 2026-12-23) ----------
+  function buildResponsesBody(opts) {
+    var body = { model: opts.model, input: opts.messages, store: false, stream: !!opts.stream };
+    if (opts.temperature != null) body.temperature = opts.temperature;
+    if (opts.maxTokens) body.max_output_tokens = opts.maxTokens;
+    if (opts.tools && opts.tools.length) {
+      body.tools = opts.tools.map(function (t) {
+        return { type: "function", name: t.name, description: t.description || "", parameters: t.parameters };
+      });
+      body.tool_choice = "auto";
+    }
+    return body;
+  }
+  function parseResponsesOutput(j) {
+    var text = "", toolCalls = [];
+    (j.output || []).forEach(function (item) {
+      if (item.type === "message") {
+        (item.content || []).forEach(function (c) { if (c.type === "output_text" && c.text) text += c.text; });
+      } else if (item.type === "function_call") {
+        toolCalls.push({ name: item.name, arguments: item.arguments, callId: item.call_id || item.id || null });
+      }
+    });
+    if (!text && typeof j.output_text === "string") text = j.output_text;
+    return { text: text, toolCalls: toolCalls, usage: normalizeUsage(j.usage), model: j.model || null };
+  }
+  function normalizeUsage(u) {
+    if (!u) return null;
+    return { prompt_tokens: u.prompt_tokens != null ? u.prompt_tokens : (u.input_tokens != null ? u.input_tokens : null),
+             completion_tokens: u.completion_tokens != null ? u.completion_tokens : (u.output_tokens != null ? u.output_tokens : null) };
+  }
+  function parseChatToolCalls(message) {
+    return ((message && message.tool_calls) || []).map(function (tc) {
+      var f = tc.function || {};
+      return { name: f.name, arguments: f.arguments, callId: tc.id || null };
+    });
+  }
+
+  // ---------- Tool-calling evaluation (isolated simulated tools) ----------
+  function checkToolCall(testCase, toolCalls) {
+    var exp = testCase.expect || {};
+    toolCalls = toolCalls || [];
+    if (exp.none) {
+      return toolCalls.length === 0
+        ? { pass: true, detail: "correctly called no tool" }
+        : { pass: false, detail: "expected no tool call, got " + toolCalls.map(function (c) { return c.name; }).join(",") };
+    }
+    if (exp.forbid && toolCalls.some(function (c) { return exp.forbid.indexOf(c.name) >= 0; })) {
+      return { pass: false, detail: "called forbidden tool" };
+    }
+    var call = toolCalls.filter(function (c) { return c.name === exp.name; })[0];
+    if (!call) return { pass: false, detail: "expected tool " + exp.name + ", got " +
+      (toolCalls.length ? toolCalls.map(function (c) { return c.name; }).join(",") : "none") };
+    var args;
+    try { args = typeof call.arguments === "string" ? JSON.parse(call.arguments) : call.arguments; }
+    catch (e) { return { pass: false, detail: "arguments not valid JSON" }; }
+    var tool = (testCase.tools || []).filter(function (t) { return t.name === exp.name; })[0];
+    if (tool && tool.parameters) {
+      var errs = validateSchema(args, tool.parameters, "$", []);
+      if (errs.length) return { pass: false, detail: "schema: " + errs.map(function (e) { return e.message; }).join("; ") };
+    }
+    var wanted = exp.args || {};
+    for (var k in wanted) {
+      var got = args ? args[k] : undefined;
+      var want = wanted[k];
+      var ok = typeof want === "string" && typeof got === "string"
+        ? got.toLowerCase().indexOf(want.toLowerCase()) >= 0
+        : JSON.stringify(got) === JSON.stringify(want);
+      if (!ok) return { pass: false, detail: "arg " + k + ": expected " + JSON.stringify(want) + ", got " + JSON.stringify(got) };
+    }
+    return { pass: true, detail: "called " + exp.name + " with valid arguments" };
+  }
+  // Deterministic demo simulator for tool cases (labelled DEMO; not a model).
+  function demoToolCall(prompt) {
+    var p = String(prompt || "");
+    function call(name, args) { return [{ name: name, arguments: JSON.stringify(args), callId: "demo-call" }]; }
+    var m;
+    if (/weather/i.test(p) && (m = p.match(/weather in ([A-Z][a-zA-Z ]+?)(?:\?|\.|,| tomorrow| today|$)/))) return call("get_weather", { city: m[1].trim() });
+    if ((m = p.match(/convert (\d+(?:\.\d+)?)\s*(USD|EUR|GBP|JPY|CNY) to (USD|EUR|GBP|JPY|CNY)/i)))
+      return call("convert_currency", { amount: parseFloat(m[1]), from: m[2].toUpperCase(), to: m[3].toUpperCase() });
+    if ((m = p.match(/(\d+(?:\.\d+)?)\s*(km|miles|kg|lb|celsius|fahrenheit)\b.*?\bto (km|miles|kg|lb|celsius|fahrenheit)\b/i)))
+      return call("convert_unit", { value: parseFloat(m[1]), from: m[2].toLowerCase(), to: m[3].toLowerCase() });
+    if ((m = p.match(/what is (\d+(?:\.\d+)?)\s*([+\-*/x])\s*(\d+(?:\.\d+)?)/i)))
+      return call("calculate", { expression: m[1] + m[2].replace("x", "*") + m[3] });
+    if (/(?:schedule|create|set)(?: a)? reminder|remind me/i.test(p) && (m = p.match(/(?:reminder|remind me)(?: to)?\s+(.+?)(?:\.|$)/i)))
+      return call("create_reminder", { title: m[1].trim().slice(0, 60) });
+    if (/search (?:the )?docs|look up|find in (?:the )?documentation/i.test(p) && (m = p.match(/(?:for|about)\s+(.+?)(?:\.|\?|$)/i)))
+      return call("search_docs", { query: m[1].trim() });
+    if (/draft an email|write an email/i.test(p)) return call("draft_email", { subject: "Draft", body: "" });
+    return [];
+  }
+
+  var api = { wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
     validateSchema: validateSchema, extractJSON: extractJSON, validateStructuredOutput: validateStructuredOutput,
     renderTemplate: renderTemplate, templateVariables: templateVariables,
     checkCase: checkCase, summarizeRuns: summarizeRuns, percentile: percentile,
