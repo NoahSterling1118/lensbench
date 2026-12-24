@@ -48,9 +48,21 @@ function BoundedSha256($p, $length) {
 }
 
 # --- Minimal bounded read-only GGUF header/metadata parser ---
+# Explicit metadata work budget per file: every KV pair, array
+# element and string (scaled by length) consumes work units.
+# Exceeding the budget stops parsing that file with NOT_PARSED_LIMIT;
+# tokenizer arrays are skipped by length and never allocated, and a
+# malformed file never aborts the inventory.
+$script:GgufWorkBudget = 50000
+$script:GgufWorkUsed = 0
+function Add-GgufWork($units) {
+  $script:GgufWorkUsed += $units
+  if ($script:GgufWorkUsed -gt $script:GgufWorkBudget) { throw "NOT_PARSED_LIMIT" }
+}
 function Read-GgufString($br) {
   $len = $br.ReadUInt64()
   if ($len -gt 1048576) { throw "gguf_string_too_long" }
+  Add-GgufWork (1 + [int]($len / 4096))
   $bytes = $br.ReadBytes([int]$len)
   if ($bytes.Length -ne [int]$len) { throw "gguf_truncated" }
   return [Text.Encoding]::UTF8.GetString($bytes)
@@ -69,8 +81,10 @@ function Skip-GgufValue($br, $type) {
     9 {
       $elemType = $br.ReadUInt32()
       $count = $br.ReadUInt64()
-      if ($count -gt 10000000) { throw "gguf_array_too_large" }
-      for ($i = 0; $i -lt [int64]$count; $i++) { Skip-GgufValue $br $elemType }
+      # Reject up front if the array alone exceeds the remaining
+      # budget; never enter an unbounded skip loop.
+      if ($count -gt ($script:GgufWorkBudget - $script:GgufWorkUsed)) { throw "NOT_PARSED_LIMIT" }
+      for ($i = 0; $i -lt [int64]$count; $i++) { Add-GgufWork 1; Skip-GgufValue $br $elemType }
     }
     10 { [void]$br.ReadUInt64() }
     11 { [void]$br.ReadInt64() }
@@ -108,9 +122,11 @@ function Inspect-GgufHeader($path) {
     $tensorCount = $br.ReadUInt64()
     $kvCount = $br.ReadUInt64()
     Log ("  gguf_version: " + $version + " tensor_count: " + $tensorCount + " metadata_kv: " + $kvCount)
-    if ($kvCount -gt 10000) { Log "  gguf_metadata: NOT_PARSED kv_count_over_cap"; return }
+    if ($kvCount -gt 10000) { Log "  gguf_metadata: NOT_PARSED_LIMIT kv_count_over_cap"; return }
+    $script:GgufWorkUsed = 0
     for ($i = 0; $i -lt [int64]$kvCount; $i++) {
-      if ($fs.Position -gt 134217728) { Log "  gguf_metadata: TRUNCATED_AT_128MB_CAP"; return }
+      Add-GgufWork 1
+      if ($fs.Position -gt 16777216) { Log "  gguf_metadata: NOT_PARSED_LIMIT position_over_16mb_cap"; return }
       $key = Read-GgufString $br
       $type = $br.ReadUInt32()
       $interesting = ($allow -contains $key) -or
@@ -122,7 +138,11 @@ function Inspect-GgufHeader($path) {
       } else { Skip-GgufValue $br $type }
     }
     Log "  gguf_metadata: PARSED_OK"
-  } catch { Log ("  gguf_metadata: PARSE_FAILED " + $_.Exception.Message) }
+  } catch {
+    if ($_.Exception.Message -eq "NOT_PARSED_LIMIT") {
+      Log ("  gguf_metadata: NOT_PARSED_LIMIT work_budget=" + $script:GgufWorkBudget)
+    } else { Log ("  gguf_metadata: PARSE_FAILED " + $_.Exception.Message) }
+  }
   finally { $fs.Dispose() }
 }
 
@@ -147,10 +167,52 @@ try {
     if ($rh -match "^[0-9a-f]{64}$") { Log "phase_a_report_classification_hash: HASH_VERIFIED" }
   } else { Log "phase_a_report_classification: NOT_TESTED file_absent" }
 
-  # --- Bounded asset scan of the two independent roots only ---
+  # --- Genuinely bounded traversal of the two independent roots ---
+  # Manual stack DFS: at most 1000 files EXAMINED in total across
+  # both roots (matching or not), maximum depth 5, never descending
+  # into reparse points, stopping enumeration immediately at the
+  # cap. Entries are visited in sorted-name order for deterministic
+  # reporting. Completion vs truncation is recorded per root and
+  # overall; a truncated scan never claims completeness.
+  $script:MaxExaminedFiles = 1000
+  $script:MaxDepth = 5
+  $script:ExaminedFiles = 0
+  $script:ScanTruncated = $false
+  $script:ReparseSkipped = 0
+  function Report-Asset($e) {
+    $category = "other"
+    if ($e.Name -match "^(llama|ollama|ggml)" -and $e.Extension -eq ".exe") { $category = "runtime_executable" }
+    elseif ($e.Extension -eq ".exe") { $category = "executable" }
+    elseif ($e.Extension -eq ".dll") { $category = "runtime_library" }
+    elseif ($e.Extension -in @(".gguf", ".safetensors", ".bin")) { $category = "model_file" }
+    elseif ($e.Name -match "^(LICENSE|NOTICE|COPYING)") { $category = "license_file" }
+    elseif ($e.Extension -in @(".json", ".yaml", ".yml", ".toml", ".ini")) { $category = "config_identity_only" }
+    $ver = "NOT_AVAILABLE"
+    if ($e.Extension -in @(".exe", ".dll")) {
+      try { if ($e.VersionInfo.FileVersion) { $ver = $e.VersionInfo.FileVersion } } catch { }
+    }
+    Log ("asset category=" + $category + " path=" + $e.FullName +
+      " bytes=" + $e.Length + " modified_utc=" + $e.LastWriteTimeUtc.ToString("o") +
+      " file_version=" + $ver + " sha256=" + (BoundedSha256 $e.FullName $e.Length) +
+      " classification=FILE_PRESENT provenance=UNKNOWN license=UNKNOWN")
+    if ($category -eq "model_file" -and $e.Extension -eq ".gguf") {
+      try { Inspect-GgufHeader $e.FullName }
+      catch { Log ("  gguf_metadata: PARSE_FAILED " + $_.Exception.Message) }
+      Log "  model_identity: NOT_VERIFIED (filename/header only)"
+      Log "  model_loadable: NOT_TESTED"
+    }
+  }
+  function Test-AssetMatch($e) {
+    return ($e.Extension -in @(".exe", ".dll", ".gguf", ".safetensors", ".bin", ".json", ".yaml", ".yml", ".toml", ".ini", ".md", ".txt")) -or
+      ($e.Name -match "^(LICENSE|NOTICE|COPYING)")
+  }
   $roots = @("H:\LENSBENCH", "H:\lensbench-exp008")
   foreach ($root in $roots) {
     Log ("--- scan root: " + $root + " ---")
+    if ($script:ScanTruncated) {
+      Log "scan_root_status: TRUNCATED global_examined_cap_reached_before_root"
+      continue
+    }
     if (-not (Test-Path -LiteralPath $root -PathType Container)) {
       Log "scan_root_status: NOT_AVAILABLE absent"
       continue
@@ -160,34 +222,42 @@ try {
       Log "scan_root_status: SKIPPED reparse_point"
       continue
     }
-    $entries = Get-ChildItem -LiteralPath $root -Recurse -Depth 5 -File -ErrorAction SilentlyContinue |
-      Where-Object {
-        $_.Extension -in @(".exe", ".dll", ".gguf", ".safetensors", ".bin", ".json", ".yaml", ".yml", ".toml", ".ini", ".md", ".txt") -or
-        $_.Name -match "^(LICENSE|NOTICE|COPYING)"
-      } | Select-Object -First 1000
-    foreach ($e in $entries) {
-      $category = "other"
-      if ($e.Name -match "^(llama|ollama|ggml)" -and $e.Extension -eq ".exe") { $category = "runtime_executable" }
-      elseif ($e.Extension -eq ".exe") { $category = "executable" }
-      elseif ($e.Extension -eq ".dll") { $category = "runtime_library" }
-      elseif ($e.Extension -in @(".gguf", ".safetensors", ".bin")) { $category = "model_file" }
-      elseif ($e.Name -match "^(LICENSE|NOTICE|COPYING)") { $category = "license_file" }
-      elseif ($e.Extension -in @(".json", ".yaml", ".yml", ".toml", ".ini")) { $category = "config_identity_only" }
-      $ver = "NOT_AVAILABLE"
-      if ($e.Extension -in @(".exe", ".dll")) {
-        try { if ($e.VersionInfo.FileVersion) { $ver = $e.VersionInfo.FileVersion } } catch { }
+    $rootExaminedStart = $script:ExaminedFiles
+    $stack = New-Object Collections.Stack
+    $stack.Push([PSCustomObject]@{ Dir = $root; Depth = 0 })
+    while ($stack.Count -gt 0 -and -not $script:ScanTruncated) {
+      $node = $stack.Pop()
+      $children = @(Get-ChildItem -LiteralPath $node.Dir -Force -ErrorAction SilentlyContinue | Sort-Object Name)
+      $subDirs = @()
+      foreach ($child in $children) {
+        if ($child.PSIsContainer) {
+          if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $script:ReparseSkipped++
+            Log ("scan_skipped_reparse_directory: " + $child.FullName)
+          } elseif ($node.Depth + 1 -le $script:MaxDepth) {
+            $subDirs += $child
+          }
+        } else {
+          if ($script:ExaminedFiles -ge $script:MaxExaminedFiles) {
+            $script:ScanTruncated = $true
+            break
+          }
+          $script:ExaminedFiles++
+          if (Test-AssetMatch $child) { Report-Asset $child }
+        }
       }
-      Log ("asset category=" + $category + " path=" + $e.FullName +
-        " bytes=" + $e.Length + " modified_utc=" + $e.LastWriteTimeUtc.ToString("o") +
-        " file_version=" + $ver + " sha256=" + (BoundedSha256 $e.FullName $e.Length) +
-        " classification=FILE_PRESENT provenance=UNKNOWN license=UNKNOWN")
-      if ($category -eq "model_file" -and $e.Extension -eq ".gguf") {
-        Inspect-GgufHeader $e.FullName
-        Log "  model_identity: NOT_VERIFIED (filename/header only)"
-        Log "  model_loadable: NOT_TESTED"
+      # Push in reverse sorted order so popping visits sorted order.
+      for ($i = $subDirs.Count - 1; $i -ge 0; $i--) {
+        $stack.Push([PSCustomObject]@{ Dir = $subDirs[$i].FullName; Depth = $node.Depth + 1 })
       }
     }
+    Log ("scan_root_examined_files: " + ($script:ExaminedFiles - $rootExaminedStart))
+    if ($script:ScanTruncated) { Log "scan_root_status: TRUNCATED examined_cap_reached" }
+    else { Log "scan_root_status: COMPLETED" }
   }
+  Log ("scan_total_examined_files: " + $script:ExaminedFiles + " cap=" + $script:MaxExaminedFiles)
+  Log ("scan_reparse_directories_skipped: " + $script:ReparseSkipped)
+  if ($script:ScanTruncated) { Log "scan_status: TRUNCATED" } else { Log "scan_status: COMPLETED" }
   Log "runtime_present: NOT_TESTED (pending classification of scan results)"
   Log "runtime_execution_verified: NOT_TESTED (nothing executed)"
   Log "model_loadable: NOT_TESTED"

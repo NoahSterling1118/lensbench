@@ -173,3 +173,101 @@ test("phase-a2 classifications never promote presence to loadable", () => {
   assert.match(a2, /live_gpu_verified: NOT_TESTED/);
   assert.doesNotMatch(a2, /\?\?|\?\.|&&|\|\|/);
 });
+
+// --- Phase A2 audit correction: actual work bounds ---
+// Constants are extracted from the script itself; the traversal and
+// parser algorithms are then executed against adversarial inputs in
+// a specification model using those exact constants. This proves
+// the bound logic; it does not execute PowerShell.
+const capMatch = a2.match(/MaxExaminedFiles = (\d+)/);
+const depthMatch = a2.match(/MaxDepth = (\d+)/);
+const budgetMatch = a2.match(/GgufWorkBudget = (\d+)/);
+
+test("traversal constants are the required bounds, no unbounded enumeration", () => {
+  assert.equal(Number(capMatch[1]), 1000);
+  assert.equal(Number(depthMatch[1]), 5);
+  assert.doesNotMatch(a2, /-Recurse/);
+  assert.doesNotMatch(a2, /Select-Object -First/);
+  assert.match(a2, /scan_status: TRUNCATED/);
+  assert.match(a2, /scan_status: COMPLETED/);
+  assert.match(a2, /scan_skipped_reparse_directory:/);
+});
+
+test("bounded traversal model: cap, depth, reparse, determinism", () => {
+  const CAP = Number(capMatch[1]), MAXD = Number(depthMatch[1]);
+  // Adversarial tree: 3 roots worth of files, deep nesting, reparse dir.
+  const makeTree = () => {
+    const dir = (name, files, dirs = [], reparse = false) => ({ name, files, dirs, reparse });
+    let deep = dir("d9", ["deep.gguf"]);
+    for (let d = 8; d >= 1; d--) deep = dir("d" + d, [], [deep]);
+    return dir("root",
+      Array.from({ length: 600 }, (_, i) => "f" + String(i).padStart(4, "0") + ".txt"),
+      [dir("a", Array.from({ length: 600 }, (_, i) => "a" + i + ".exe")),
+       dir("link", ["evil.exe"], [], true),
+       deep]);
+  };
+  const scan = (roots) => {
+    let examined = 0, truncated = false, reparseSkipped = 0;
+    const visited = [];
+    for (const root of roots) {
+      if (truncated) break;
+      const stack = [{ node: root, depth: 0 }];
+      while (stack.length && !truncated) {
+        const { node, depth } = stack.pop();
+        const sub = [];
+        const children = [
+          ...node.files.map((f) => ({ name: f, file: true })),
+          ...node.dirs.map((d) => ({ name: d.name, dir: d })),
+        ].sort((x, y) => x.name.localeCompare(y.name));
+        for (const c of children) {
+          if (c.dir) {
+            if (c.dir.reparse) reparseSkipped++;
+            else if (depth + 1 <= MAXD) sub.push(c.dir);
+          } else {
+            if (examined >= CAP) { truncated = true; break; }
+            examined++; visited.push(c.name);
+          }
+        }
+        for (let i = sub.length - 1; i >= 0; i--) stack.push({ node: sub[i], depth: depth + 1 });
+      }
+    }
+    return { examined, truncated, reparseSkipped, visited };
+  };
+  const r = scan([makeTree(), makeTree()]);
+  assert.equal(r.examined, 1000);           // hard cap across roots
+  assert.equal(r.truncated, true);          // truncation recorded
+  assert.ok(!r.visited.includes("evil.exe")); // reparse never entered
+  assert.ok(!r.visited.includes("deep.gguf")); // depth bound holds
+  const small = scan([{ name: "r", files: ["x.exe"], dirs: [] }]);
+  assert.deepEqual([small.examined, small.truncated], [1, false]); // completes honestly
+  const again = scan([makeTree(), makeTree()]);
+  assert.deepEqual(again.visited, r.visited); // deterministic order
+});
+
+test("GGUF parser work budget rejects adversarial arrays up front", () => {
+  const BUDGET = Number(budgetMatch[1]);
+  assert.ok(BUDGET <= 50000, "budget must be substantially below 10M");
+  assert.doesNotMatch(a2, /10000000/);
+  assert.match(a2, /NOT_PARSED_LIMIT/);
+  // Model of Add-GgufWork + up-front array rejection.
+  const parse = (kv) => {
+    let used = 0;
+    const add = (u) => { used += u; if (used > BUDGET) throw new Error("NOT_PARSED_LIMIT"); };
+    try {
+      for (const item of kv) {
+        add(1);
+        if (item.array !== undefined) {
+          if (item.array > BUDGET - used) throw new Error("NOT_PARSED_LIMIT");
+          for (let i = 0; i < item.array; i++) add(1);
+        } else if (item.string !== undefined) add(1 + Math.floor(item.string / 4096));
+      }
+      return { status: "PARSED_OK", used };
+    } catch (e) { return { status: e.message, used }; }
+  };
+  assert.equal(parse([{ array: 10000000 }]).status, "NOT_PARSED_LIMIT");
+  assert.equal(parse([{ array: 200000 }]).status, "NOT_PARSED_LIMIT"); // tokenizer-scale
+  assert.ok(parse([{ array: 10000000 }]).used <= BUDGET); // rejected before looping
+  assert.equal(parse([{ string: 32 }, { array: 100 }, { string: 64 }]).status, "PARSED_OK");
+  // One malformed file cannot abort the inventory: parser is wrapped.
+  assert.match(a2, /try \{ Inspect-GgufHeader \$e\.FullName \}/);
+});
