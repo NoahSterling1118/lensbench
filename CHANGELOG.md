@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0 — 2026-12-23
+
+- Multimodal V2: 12 cases (scatter, stacked, flowchart, multilingual added),
+  deterministic PNG raster inputs separated from evaluator ground truth,
+  dev/held-out partitions, leakage checks on model-visible files
+- Model-driven agent loop: async propose→validate→permit→simulate→observe
+  cycle with argument-schema validation, step budgets, false-success-claim
+  detection; mock policies verified, live loop NOT_TESTED
+- Evidence V3: numeric-consistency and negation adversarial checks on top of
+  the lexical baseline (still not semantic entailment)
+- Stats V3: accuracy-at-coverage, coverage-at-risk, sample-size warnings,
+  paired effect-size interpretation
+- Dataset governance: near-duplicate detection, answer-leakage candidates,
+  partition reporting (CLI validate)
+- Research register with adoption/rejection decisions
+- Tests: 36/36
+
 ## 1.4.0 — 2026-12-23
 
 - Statistics validation: reference values, edge cases, seeded synthetic

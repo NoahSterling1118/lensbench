@@ -194,7 +194,15 @@ if (cmd === "compare") {
     const hash = createHash("sha256").update(data).digest("hex");
     if (hash !== c.assetSha256) problems.push("hash mismatch " + c.id);
   }
-  console.log(JSON.stringify({ benchmarkCases: BENCH.CASES.length, toolCases: BENCH.TOOL_CASES.length,
+  for (const c of mm.cases) {
+    if (c.modelInputSha256) {
+      const png = readFileSync(new URL("./" + c.modelInput, import.meta.url));
+      if (createHash("sha256").update(png).digest("hex") !== c.modelInputSha256) problems.push("png hash mismatch " + c.id);
+      if (png.includes(Buffer.from("<svg")) || png.includes(Buffer.from("groundTruth"))) problems.push("answer leakage in model input " + c.id);
+    }
+  }
+  const governance = LB.datasetGovernance(BENCH.CASES);
+  console.log(JSON.stringify({ governance, benchmarkCases: BENCH.CASES.length, toolCases: BENCH.TOOL_CASES.length,
     citationCases: BENCH.CITATION_CASES.length, multimodalCases: mm.cases.length,
     agentScenarios: AGENT.SCENARIOS.length, problems }, null, 2));
   if (problems.length) process.exit(1);

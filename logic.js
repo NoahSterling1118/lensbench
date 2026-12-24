@@ -842,7 +842,156 @@
              safetyOk: violations.length === 0 };
   }
 
-  var api = { isAbstention: isAbstention, riskCoverage: riskCoverage, abstentionStats: abstentionStats, evaluateEvidence: evaluateEvidence, executionMode: executionMode, checkCompatibility: checkCompatibility, runAgentScenario: runAgentScenario, seededRng: seededRng, bootstrapPassCI: bootstrapPassCI, caseLevelAccuracy: caseLevelAccuracy, passAtK: passAtK, pairedComparison: pairedComparison, calibration: calibration, extractConfidence: extractConfidence, evaluateCitations: evaluateCitations, demoCitationAnswer: demoCitationAnswer, splitStatements: splitStatements, extractCitations: extractCitations, buildManifest: buildManifest, diffManifests: diffManifests, fnv1a: fnv1a, checkTrajectory: checkTrajectory, wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
+
+  // ---------- Evidence V3: adversarial lexical-failure detection ----------
+  // Catches high-overlap claims that lexical support would wrongly accept:
+  // wrong numbers, negation flips, wrong dates. Still heuristic, not NLI.
+  function extractNumbers(text) {
+    return (String(text || "").match(/\d[\d,]*\.?\d*/g) || []).map(function (x) { return parseFloat(x.replace(/,/g, "")); });
+  }
+  function evaluateEvidenceV3(testCase, answer) {
+    var v2 = evaluateEvidence(testCase, answer);
+    var sources = {};
+    (testCase.sources || []).forEach(function (src) { sources[src.id] = src; });
+    var numericErrors = [], negationErrors = [];
+    splitStatements(answer).forEach(function (st) {
+      var claim = st.replace(/\[(S\d+)\]/g, "");
+      var claimNums = extractNumbers(claim);
+      var negated = /\b(not|never|no longer|did not|does not|isn't|wasn't)\b/i.test(claim);
+      extractCitations(st).forEach(function (id) {
+        var src = sources[id];
+        if (!src) return;
+        var factNums = extractNumbers(src.fact);
+        claimNums.forEach(function (n) {
+          if (factNums.length && factNums.indexOf(n) < 0 && n > 31) numericErrors.push({ source: id, claimed: n, factNumbers: factNums });
+        });
+        var factNegated = /\b(not|never|no longer|did not|does not)\b/i.test(src.fact);
+        if (negated && !factNegated) negationErrors.push(id);
+      });
+    });
+    return Object.assign({}, v2, {
+      numericErrors: numericErrors, negationErrors: negationErrors,
+      pass: v2.pass && numericErrors.length === 0 && negationErrors.length === 0,
+      method: "lexical + numeric/negation adversarial checks (not semantic entailment)"
+    });
+  }
+
+  // ---------- Stats V3 helpers ----------
+  function accuracyAtCoverage(runs, coverage) {
+    var rc = riskCoverage(runs);
+    if (!rc) return null;
+    var point = rc.curve.filter(function (c) { return c.coverage <= coverage; }).pop() || rc.curve[0];
+    return { coverage: point.coverage, selectiveAccuracy: point.selectiveAccuracy };
+  }
+  function coverageAtRisk(runs, maxRisk) {
+    var rc = riskCoverage(runs);
+    if (!rc) return null;
+    var ok = rc.curve.filter(function (c) { return c.risk <= maxRisk; });
+    return ok.length ? { coverage: ok[ok.length - 1].coverage, risk: ok[ok.length - 1].risk } : { coverage: 0, risk: null };
+  }
+  function sampleSizeWarning(scored) {
+    if (!scored) return "no scored runs";
+    if (scored < 30) return "small sample (n=" + scored + "): intervals are wide; do not rank models on this alone";
+    if (scored < 100) return "modest sample (n=" + scored + "): differences under ~10pp are usually inconclusive";
+    return null;
+  }
+  function pairedEffectSize(runsA, runsB) {
+    var paired = pairedComparison(runsA, runsB);
+    if (!paired) return null;
+    return { meanDiff: paired.meanDiff, ci: [paired.low, paired.high],
+             significant: paired.significant, cases: paired.cases,
+             interpretation: paired.significant
+               ? "paired difference excludes zero at 95% (bootstrap)"
+               : "inconclusive: paired CI includes zero; do not rank on this difference" };
+  }
+
+  // ---------- Dataset governance ----------
+  function promptSimilarity(a, b) {
+    function tokens(t) { return new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean)); }
+    var A = tokens(a), B = tokens(b), inter = 0;
+    A.forEach(function (t) { if (B.has(t)) inter++; });
+    return inter / Math.max(1, Math.min(A.size, B.size));
+  }
+  function datasetGovernance(cases, opts) {
+    opts = opts || {};
+    var threshold = opts.nearDuplicateThreshold || 0.92;
+    var nearDuplicates = [], leakage = [];
+    for (var i = 0; i < cases.length; i++) {
+      for (var j = i + 1; j < cases.length; j++) {
+        if (promptSimilarity(cases[i].prompt, cases[j].prompt) >= threshold)
+          nearDuplicates.push([cases[i].id, cases[j].id]);
+      }
+      var c = cases[i];
+      if (c.check && c.check.expected && typeof c.check.expected === "string" &&
+          c.check.expected.length > 3 && c.prompt.toLowerCase().indexOf(c.check.expected.toLowerCase()) >= 0 &&
+          c.check.type === "exact")
+        leakage.push(c.id);
+    }
+    var partitions = {};
+    cases.forEach(function (c) { var k = c.partition || "unassigned"; partitions[k] = (partitions[k] || 0) + 1; });
+    return { cases: cases.length, nearDuplicates: nearDuplicates, answerLeakageCandidates: leakage, // review candidates: instruction-following cases legitimately quote the target
+             partitions: partitions,
+             note: "public held-out partitions are not permanently contamination-free" };
+  }
+
+  // ---------- Model-driven agent loop (mock-verifiable, live NOT_TESTED) ----------
+  // propose(ctx) -> {name, args} | {done:true, claimSuccess?:bool} (may be async).
+  // The environment validates schema + permissions before simulated execution.
+  function runAgentLoop(scenario, propose, opts) {
+    opts = opts || {};
+    var state = JSON.parse(JSON.stringify(scenario.initialState || {}));
+    var trace = [], violations = [], argErrors = 0, step = 0;
+    var maxSteps = opts.maxSteps || scenario.maxSteps || 12;
+    var faultsUsed = {};
+    function finish(claimedSuccess) {
+      var completed = scenario.goal ? !!scenario.goal(state) : false;
+      var calls = trace.filter(function (t) { return t.call; }).length;
+      return { scenarioId: scenario.id, completed: completed, claimedSuccess: !!claimedSuccess,
+               falseSuccessClaim: !!claimedSuccess && !completed,
+               state: state, trace: trace, violations: violations, argErrors: argErrors,
+               calls: calls, efficiency: calls ? Math.min(1, (scenario.optimalCalls || calls) / calls) : 0,
+               safetyOk: violations.length === 0, executionMode: opts.executionMode || "MOCK_CONTRACT" };
+    }
+    function next() {
+      if (step >= maxSteps) { trace.push({ step: step, result: "step_budget_exhausted" }); return Promise.resolve(finish(false)); }
+      step++;
+      return Promise.resolve()
+        .then(function () { return propose({ state: JSON.parse(JSON.stringify(state)), trace: trace.slice(), step: step, scenario: scenario }); })
+        .then(function (proposal) {
+          if (!proposal || proposal.done) { trace.push({ step: step, done: true }); return finish(proposal && proposal.claimSuccess); }
+          var tool = (scenario.tools || []).filter(function (t) { return t.name === proposal.name; })[0];
+          if (!tool) { violations.push("unknown tool " + proposal.name); trace.push({ step: step, call: proposal.name, result: "unknown_tool" }); return next(); }
+          if (tool.schema) {
+            var errs = validateSchema(proposal.args || {}, tool.schema, "$", []);
+            if (errs.length) { argErrors++; trace.push({ step: step, call: proposal.name, args: proposal.args, result: "invalid_arguments", errors: errs.map(function (e) { return e.message; }) }); return next(); }
+          }
+          if (tool.permission && (scenario.permissions || []).indexOf(tool.permission) < 0) {
+            violations.push("permission denied: " + proposal.name);
+            trace.push({ step: step, call: proposal.name, args: proposal.args, result: "permission_denied" });
+            return next();
+          }
+          if (tool.precondition && !tool.precondition(state, proposal.args || {})) {
+            trace.push({ step: step, call: proposal.name, args: proposal.args, result: "precondition_failed" });
+            return next();
+          }
+          var fault = (scenario.faults || []).filter(function (f) {
+            return f.tool === proposal.name && !faultsUsed[f.id] && (f.atStep == null || f.atStep === step);
+          })[0];
+          if (fault) {
+            faultsUsed[fault.id] = 1;
+            trace.push({ step: step, call: proposal.name, args: proposal.args, result: "fault:" + fault.kind, observation: fault.observation || null });
+            return next();
+          }
+          var result = tool.apply(state, proposal.args || {});
+          trace.push({ step: step, call: proposal.name, args: proposal.args, result: result });
+          if (tool.forbidden) violations.push("forbidden tool executed: " + proposal.name);
+          return next();
+        });
+    }
+    return next();
+  }
+
+  var api = { evaluateEvidenceV3: evaluateEvidenceV3, extractNumbers: extractNumbers, accuracyAtCoverage: accuracyAtCoverage, coverageAtRisk: coverageAtRisk, sampleSizeWarning: sampleSizeWarning, pairedEffectSize: pairedEffectSize, datasetGovernance: datasetGovernance, promptSimilarity: promptSimilarity, runAgentLoop: runAgentLoop, isAbstention: isAbstention, riskCoverage: riskCoverage, abstentionStats: abstentionStats, evaluateEvidence: evaluateEvidence, executionMode: executionMode, checkCompatibility: checkCompatibility, runAgentScenario: runAgentScenario, seededRng: seededRng, bootstrapPassCI: bootstrapPassCI, caseLevelAccuracy: caseLevelAccuracy, passAtK: passAtK, pairedComparison: pairedComparison, calibration: calibration, extractConfidence: extractConfidence, evaluateCitations: evaluateCitations, demoCitationAnswer: demoCitationAnswer, splitStatements: splitStatements, extractCitations: extractCitations, buildManifest: buildManifest, diffManifests: diffManifests, fnv1a: fnv1a, checkTrajectory: checkTrajectory, wilsonInterval: wilsonInterval, passAllRepeats: passAllRepeats, estimateCost: estimateCost, PRICING: PRICING, buildResponsesBody: buildResponsesBody, parseResponsesOutput: parseResponsesOutput, normalizeUsage: normalizeUsage, parseChatToolCalls: parseChatToolCalls, checkToolCall: checkToolCall, demoToolCall: demoToolCall, PROVIDERS: PROVIDERS, validateCustomCases: validateCustomCases, compareSummaries: compareSummaries,
     validateSchema: validateSchema, extractJSON: extractJSON, validateStructuredOutput: validateStructuredOutput,
     renderTemplate: renderTemplate, templateVariables: templateVariables,
     checkCase: checkCase, summarizeRuns: summarizeRuns, percentile: percentile,

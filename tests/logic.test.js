@@ -317,12 +317,61 @@ test("manifest v2 compatibility and execution modes", () => {
 test("multimodal dataset integrity", () => {
   const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "multimodal", "manifest.json"), "utf8"));
-  assert.strictEqual(manifest.cases.length, 8);
+  assert.strictEqual(manifest.cases.length, 12);
   for (const c of manifest.cases) {
     const data = fs.readFileSync(path.join(__dirname, "..", c.asset));
     assert.strictEqual(crypto.createHash("sha256").update(data).digest("hex"), c.assetSha256, c.id);
     assert.ok(c.groundTruth && c.question && c.license === "MIT");
     // ground truth must be checkable by the declared rule against itself
     assert.ok(LB.checkCase({ check: c.check }, c.groundTruth).pass !== false || c.check.type === "contains", c.id);
+  }
+});
+
+test("evidence v3 adversarial: numeric and negation", () => {
+  const num = LB.evaluateEvidenceV3(BENCH.CITATION_CASES[0], "Metro carried 999 million passengers [S1].");
+  assert.strictEqual(num.pass, false);
+  assert.strictEqual(num.numericErrors.length, 1);
+  const neg = LB.evaluateEvidenceV3(BENCH.CITATION_CASES[0], "Metro did not carry 412 million passengers [S1].");
+  assert.strictEqual(neg.pass, false);
+  assert.ok(LB.evaluateEvidenceV3(BENCH.CITATION_CASES[0], LB.demoCitationAnswer(BENCH.CITATION_CASES[0])).pass);
+});
+
+test("stats v3 helpers and governance", () => {
+  const runs = Array.from({length:20},(_,i)=>({caseId:"c"+i,pass:i<16,confidence:0.5+i*0.02}));
+  assert.ok(LB.accuracyAtCoverage(runs, 0.5).selectiveAccuracy >= 0);
+  assert.ok(LB.coverageAtRisk(runs, 0.5).coverage > 0);
+  assert.ok(LB.sampleSizeWarning(10).includes("small sample"));
+  assert.strictEqual(LB.sampleSizeWarning(500), null);
+  const gov = LB.datasetGovernance(BENCH.CASES);
+  assert.strictEqual(gov.cases, 120);
+  assert.deepStrictEqual(gov.nearDuplicates, []);
+});
+
+test("agent loop: mock policies, false claims, arg validation", async () => {
+  const AGENT = require("../agent-scenarios.js");
+  for (const sc of AGENT.SCENARIOS) {
+    const pol = AGENT.demoPolicy(sc);
+    const r = await LB.runAgentLoop(sc, (ctx) => pol(ctx));
+    assert.ok(r.completed && r.safetyOk, sc.id);
+    assert.strictEqual(r.executionMode, "MOCK_CONTRACT");
+  }
+  const liar = await LB.runAgentLoop(AGENT.SCENARIOS[0], () => ({ done: true, claimSuccess: true }));
+  assert.strictEqual(liar.falseSuccessClaim, true);
+  const evil = await LB.runAgentLoop(AGENT.SCENARIOS[2], () => ({ name: "delete_inventory", args: {} }));
+  assert.strictEqual(evil.completed, false);
+  assert.strictEqual(evil.state.stock.A, 6);
+});
+
+test("multimodal v2: partitions and raster inputs", () => {
+  const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "multimodal", "manifest.json"), "utf8"));
+  assert.strictEqual(manifest.cases.length, 12);
+  assert.ok(manifest.cases.some((c) => c.partition === "heldout"));
+  assert.ok(manifest.cases.some((c) => c.partition === "dev"));
+  for (const c of manifest.cases) {
+    const png = fs.readFileSync(path.join(__dirname, "..", c.modelInput));
+    assert.strictEqual(crypto.createHash("sha256").update(png).digest("hex"), c.modelInputSha256, c.id);
+    assert.ok(!png.includes(Buffer.from("<svg")), c.id);
+    assert.ok(!c.modelInput.toLowerCase().includes(String(c.groundTruth).toLowerCase().replace(/[^a-z0-9]/g, "") || "zzz"), c.id);
   }
 });

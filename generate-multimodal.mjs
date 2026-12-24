@@ -104,6 +104,58 @@ function geometryAsset(seed) {
            groundTruth: String(w * h), check: { type: "numeric", expected: w * h } };
 }
 
+function scatterAsset(seed) {
+  const r = rng(seed);
+  const pts = Array.from({length: 8}, () => [Math.floor(r()*90)+5, Math.floor(r()*90)+5]);
+  let svg = head("Study hours vs test score");
+  pts.forEach(([x,y]) => { svg += `<circle cx="${80+x*5.2}" cy="${360-y*3}" r="6" fill="#2563eb"/>`; });
+  svg += `<line x1="60" y1="360" x2="600" y2="360" stroke="#111"/><line x1="60" y1="360" x2="60" y2="60" stroke="#111"/>`;
+  svg += `<text x="330" y="395" text-anchor="middle" font-family="sans-serif" font-size="14">Study hours</text></svg>`;
+  const best = Math.max(...pts.map(p=>p[1]));
+  return { svg, question: "What is the highest test score shown? Answer with just the number (read the y position approximately is not enough; scores are plotted on a 0-100 scale, estimate to nearest 5).",
+           groundTruth: String(best), check: { type: "numeric", expected: best, tolerance: 5 } };
+}
+function stackedAsset(seed) {
+  const r = rng(seed);
+  const cats = ["Q1","Q2","Q3"];
+  const online = cats.map(()=>20+Math.floor(r()*40));
+  const retail = cats.map(()=>15+Math.floor(r()*35));
+  let svg = head("Sales by channel (stacked)");
+  cats.forEach((c,i)=>{
+    const x=110+i*170, h1=online[i]*3, h2=retail[i]*3;
+    svg += `<rect x="${x}" y="${360-h1}" width="90" height="${h1}" fill="#2563eb"/><rect x="${x}" y="${360-h1-h2}" width="90" height="${h2}" fill="#dc2626"/>`;
+    svg += `<text x="${x+45}" y="${350-h1/2}" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#fff">${online[i]}</text>`;
+    svg += `<text x="${x+45}" y="${350-h1-h2/2}" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#fff">${retail[i]}</text>`;
+    svg += `<text x="${x+45}" y="388" text-anchor="middle" font-family="sans-serif" font-size="15">${c}</text>`;
+  });
+  svg += `<rect x="430" y="70" width="16" height="16" fill="#2563eb"/><text x="452" y="84" font-family="sans-serif" font-size="14">Online</text>`;
+  svg += `<rect x="430" y="96" width="16" height="16" fill="#dc2626"/><text x="452" y="110" font-family="sans-serif" font-size="14">Retail</text></svg>`;
+  const totalQ2 = online[1]+retail[1];
+  return { svg, question: "What is the total Q2 sales (Online + Retail)? Answer with just the number.",
+           groundTruth: String(totalQ2), check: { type: "numeric", expected: totalQ2 } };
+}
+function flowchartAsset(seed) {
+  const r = rng(seed);
+  const limit = 50 + Math.floor(r()*50);
+  const svg = head("Order approval flow") +
+    `<rect x="220" y="70" width="200" height="52" rx="8" fill="#dbeafe" stroke="#2563eb"/><text x="320" y="102" text-anchor="middle" font-family="sans-serif" font-size="16">Order received</text>` +
+    `<polygon points="320,150 430,205 320,260 210,205" fill="#fef3c7" stroke="#d97706"/><text x="320" y="200" text-anchor="middle" font-family="sans-serif" font-size="15">Total &gt; $${limit}?</text>` +
+    `<text x="455" y="200" font-family="sans-serif" font-size="14">Yes → Manager approval</text>` +
+    `<text x="320" y="300" text-anchor="middle" font-family="sans-serif" font-size="14">No ↓</text>` +
+    `<rect x="220" y="320" width="200" height="52" rx="8" fill="#dcfce7" stroke="#059669"/><text x="320" y="352" text-anchor="middle" font-family="sans-serif" font-size="16">Auto-approve</text></svg>`;
+  return { svg, question: `An order totals $${limit+10}. Does it need manager approval? Answer yes or no.`,
+           groundTruth: "yes", check: { type: "exact", expected: "yes" } };
+}
+function multilingualAsset(seed) {
+  const r = rng(seed);
+  const gate = 3 + Math.floor(r()*20);
+  const svg = head("Airport sign / 机场指示牌 / 空港案内") +
+    `<text x="320" y="150" text-anchor="middle" font-family="sans-serif" font-size="30">Gate ${gate} · 登机口 ${gate} · 搭乗口 ${gate}</text>` +
+    `<text x="320" y="230" text-anchor="middle" font-family="sans-serif" font-size="22">Boarding 18:40 · 登机 18:40</text>` +
+    `<text x="320" y="300" text-anchor="middle" font-family="sans-serif" font-size="18">Flight LB${100+gate}</text></svg>`;
+  return { svg, question: "What is the gate number shown on the sign? Answer with just the number.",
+           groundTruth: String(gate), check: { type: "numeric", expected: gate } };
+}
 const BUILDERS = [
   ["mm-bar-01", "bar-chart", barChart, 101, "easy"],
   ["mm-bar-02", "bar-chart", barChart, 202, "easy"],
@@ -113,6 +165,10 @@ const BUILDERS = [
   ["mm-invoice-01", "synthetic-invoice", invoiceAsset, 606, "easy"],
   ["mm-geometry-01", "geometry", geometryAsset, 707, "medium"],
   ["mm-line-02", "line-chart", lineChart, 808, "medium"],
+  ["mm-scatter-01", "scatter-plot", scatterAsset, 909, "hard"],
+  ["mm-stacked-01", "stacked-chart", stackedAsset, 111, "medium"],
+  ["mm-flow-01", "flowchart", flowchartAsset, 222, "medium"],
+  ["mm-multilingual-01", "multilingual-document", multilingualAsset, 333, "easy"],
 ];
 
 mkdirSync(new URL("./multimodal/", import.meta.url), { recursive: true });
@@ -121,6 +177,8 @@ const cases = BUILDERS.map(([id, category, build, seed, difficulty]) => {
   const file = `multimodal/${id}.svg`;
   writeFileSync(new URL("./" + file, import.meta.url), svg);
   return { id, category, difficulty, asset: file,
+           partition: (seed % 2 === 0 ? "heldout" : "dev"),
+           modelInput: "multimodal/inputs/" + id + ".png",
            assetSha256: createHash("sha256").update(svg).digest("hex"),
            generationSeed: seed, generationSource: "generate-multimodal.mjs (original, deterministic)",
            question, groundTruth, check, datasetVersion: "1.0.0", license: "MIT" };

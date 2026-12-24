@@ -604,7 +604,7 @@
         ? Promise.resolve({ text: LB.demoCitationAnswer(c) })
         : callModel([{ role: "user", content: c.prompt }], {});
       p.then(function (r) {
-          var chk = LB.evaluateEvidence(c, r.text);
+          var chk = LB.evaluateEvidenceV3(c, r.text);
           results.push({ id: c.id, pass: chk.pass, detail: chk.detail, recall: chk.recall, precision: chk.precision });
         })
         .catch(function (e) { results.push({ id: c.id, pass: false, detail: "error: " + e.message, recall: 0, precision: 0 }); })
@@ -629,8 +629,8 @@
     var data = window.LensBenchMultimodal;
     box.innerHTML = "<h3>Multimodal dataset v" + esc(data.version) + " (original generated assets, MIT; live vision NOT_TESTED)</h3>" +
       data.cases.map(function (c) {
-        return '<div class="mm-case"><img src="' + esc(c.asset) + '" alt="' + esc(c.id) + " " + esc(c.category) +
-          '" loading="lazy"><div><b>' + esc(c.id) + "</b> · " + esc(c.category) + " · " + esc(c.difficulty) +
+        return '<div class="mm-case"><img src="' + esc(c.modelInput || c.asset) + '" alt="' + esc(c.id) + " " + esc(c.category) +
+          '" loading="lazy"><div><b>' + esc(c.id) + "</b> · " + esc(c.category) + " · " + esc(c.difficulty) + " · " + esc(c.partition || "") +
           "<br>" + esc(c.question) + "<br><span class=\"note\">ground truth: " + esc(c.groundTruth) +
           " · seed " + c.generationSeed + " · sha256 " + esc(c.assetSha256.slice(0, 12)) + "…</span></div></div>";
       }).join("");
