@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.7.0 — 2026-12-24
+
+- Benchmark measurement semantics corrected: SSE content chunks are no
+  longer counted as tokens; outputTokens only from provider usage
+  (null when unreported), tokenSource/tokenCoverage recorded, TTFT
+  defined as first-content-event latency, inter-token renamed
+  chunkIntervalMs with explicit caveat, stream_options usage requested,
+  percentile convention documented
+- Experiment manifest V1 (experiment.mjs): versioned schema, explicit
+  nulls, deterministic serialization, SHA256 integrity, LIVE_GPU
+  requires telemetry-observed hardware
+- Quantization comparison (paired-dataset enforcement) and Pareto
+  analysis without composite scores
+- GPU telemetry interface: nvidia-smi CSV parser, missing telemetry is
+  unknown never zero
+- RTX 5080 owner-hardware runbook (prepare-only, NOT_TESTED) and DLI
+  zero-cost learning tracker
+- Tests: 45/45
+
 ## 1.6.0 — 2026-12-23
 
 - NVIDIA ecosystem alignment (independent project; no affiliation claimed):

@@ -1,5 +1,7 @@
 // LensBench inference endpoint benchmark.
-// Measures latency / TTFT / inter-token latency / throughput / concurrency
+// Measures latency / TTFT (first content event) / chunk intervals /
+// throughput / concurrency. Percentile convention: nearest-rank with
+// index floor(q*n) clamped to n-1 (documented; small-n p99 == max).
 // behaviour of any OpenAI-compatible inference endpoint (e.g. a self-hosted
 // NVIDIA NIM container, Triton with an OpenAI-compatible frontend, vLLM,
 // Ollama). It makes no GPU claims by itself: hardware, driver, precision and
@@ -17,8 +19,9 @@ export function summarize(samples) {
   const ok = samples.filter((s) => !s.error);
   const lat = ok.map((s) => s.latencyMs).sort((a, b) => a - b);
   const ttft = ok.filter((s) => s.ttftMs != null).map((s) => s.ttftMs).sort((a, b) => a - b);
-  const itl = ok.filter((s) => s.interTokenMs != null).map((s) => s.interTokenMs).sort((a, b) => a - b);
-  const totalTokens = ok.reduce((a, s) => a + (s.outputTokens || 0), 0);
+  const itl = ok.filter((s) => s.chunkIntervalMs != null).map((s) => s.chunkIntervalMs).sort((a, b) => a - b);
+  const tokenSamples = ok.filter((s) => s.outputTokens != null);
+  const totalTokens = tokenSamples.length ? tokenSamples.reduce((a, s) => a + s.outputTokens, 0) : null;
   const wallMs = samples.length ? Math.max(...samples.map((s) => s.endOffsetMs)) : 0;
   return {
     requests: samples.length,
@@ -27,9 +30,13 @@ export function summarize(samples) {
     latencyMs: { p50: percentile(lat, 0.5), p95: percentile(lat, 0.95), p99: percentile(lat, 0.99),
                  mean: lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length : null },
     ttftMs: ttft.length ? { p50: percentile(ttft, 0.5), p95: percentile(ttft, 0.95) } : null,
-    interTokenMs: itl.length ? { p50: percentile(itl, 0.5), p95: percentile(itl, 0.95) } : null,
+    chunkIntervalMs: itl.length ? { p50: percentile(itl, 0.5), p95: percentile(itl, 0.95),
+      note: "SSE content-chunk arrival intervals; not exact token-level ITL" } : null,
     outputTokens: totalTokens,
-    throughputTokensPerSec: wallMs > 0 ? totalTokens / (wallMs / 1000) : null,
+    tokenSource: tokenSamples.length ? "provider_usage" : null,
+    tokenCoverage: ok.length ? tokenSamples.length / ok.length : null,
+    contentChunks: ok.reduce((a, s) => a + (s.contentChunks || 0), 0),
+    throughputTokensPerSec: (wallMs > 0 && totalTokens != null) ? totalTokens / (wallMs / 1000) : null,
     requestsPerSec: wallMs > 0 ? ok.length / (wallMs / 1000) : null,
     wallMs
   };
@@ -37,13 +44,21 @@ export function summarize(samples) {
 
 async function oneRequest(opts, t0) {
   const start = performance.now();
-  const sample = { startOffsetMs: start - t0, ttftMs: null, interTokenMs: null, outputTokens: 0, error: null };
+  // Token accounting: outputTokens is ONLY provider-reported usage.
+  // SSE content chunks are counted separately as contentChunks and are
+  // never labelled tokens. ttftMs = request dispatch -> first valid
+  // content event (first-content-chunk latency; equals true TTFT only
+  // when the provider streams token-by-token).
+  const sample = { startOffsetMs: start - t0, ttftMs: null, chunkIntervalMs: null,
+                   contentChunks: 0, outputTokens: null, tokenSource: null,
+                   usage: null, error: null, streamComplete: false };
   try {
     const res = await fetch(opts.endpoint.replace(/\/$/, "") + "/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json",
                  ...(opts.apiKey ? { authorization: "Bearer " + opts.apiKey } : {}) },
       body: JSON.stringify({ model: opts.model, stream: true, temperature: 0,
+        stream_options: { include_usage: true },
         max_tokens: opts.maxTokens || 64,
         messages: [{ role: "user", content: opts.prompt }] }),
       signal: AbortSignal.timeout(opts.timeoutMs || 60000)
@@ -68,12 +83,19 @@ async function oneRequest(opts, t0) {
           if (sample.ttftMs == null) sample.ttftMs = now - start;
           if (lastTokenAt != null) tokenTimes.push(now - lastTokenAt);
           lastTokenAt = now;
-          sample.outputTokens++;
+          sample.contentChunks++;
         }
-        if (parsed.usage?.completion_tokens) sample.outputTokens = parsed.usage.completion_tokens;
+        if (parsed.usage) {
+          sample.usage = parsed.usage;
+          if (typeof parsed.usage.completion_tokens === "number") {
+            sample.outputTokens = parsed.usage.completion_tokens;
+            sample.tokenSource = "provider_usage";
+          }
+        }
       }
     }
-    if (tokenTimes.length) sample.interTokenMs = tokenTimes.reduce((a, b) => a + b, 0) / tokenTimes.length;
+    if (tokenTimes.length) sample.chunkIntervalMs = tokenTimes.reduce((a, b) => a + b, 0) / tokenTimes.length;
+    sample.streamComplete = true;
   } catch (e) {
     sample.error = String(e && e.message || e);
   }

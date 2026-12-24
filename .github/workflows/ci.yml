@@ -16,7 +16,7 @@ jobs:
       - name: Integration tests (local proxy vs mock upstream)
         run: node --test tests/integration.test.mjs
       - name: Endpoint benchmark tests (mock OpenAI-compatible server)
-        run: node --test tests/gpu-bench.test.mjs
+        run: node --test tests/gpu-bench.test.mjs tests/experiment.test.mjs
       - name: CLI smoke (demo mode, threshold gate)
         run: |
           node cli.mjs citations --format json --out /tmp/cite.json
