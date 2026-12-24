@@ -11,6 +11,11 @@ export const PROVENANCE = ["OPERATOR_SUPPLIED", "PARSED_INPUT", "LIVE_CAPTURED",
 // self-assert: SHA256 integrity is tamper-evidence, not cryptographic proof
 // of hardware authenticity. No current mechanism issues that status.
 export const MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1000; // documented: 24h
+// Clock-skew policy: timestamps up to 5 minutes in the future are tolerated
+// (NTP drift between capture and validation machines); beyond that the
+// evidence is rejected as future-dated. Age limit is strict: age > 24h fails,
+// age == 24h passes.
+export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 // A live-capture evidence record is the ONLY basis for LIVE_GPU.
 // Parsing CSV text can never authenticate hardware by itself.
@@ -39,6 +44,16 @@ export function sha256(text) {
   return createHash("sha256").update(text).digest("hex");
 }
 
+// Canonical hardware identity: normalize vendor prefixes/formatting only.
+// "NVIDIA GeForce RTX 5080" == "RTX 5080"; "RTX 5080 Ti" != "RTX 5080".
+export function canonicalHardwareModel(name) {
+  if (!name || typeof name !== "string") return null;
+  let n = name.toLowerCase().replace(/\s+/g, " ").trim()
+    .replace(/^nvidia\s+/, "").replace(/^geforce\s+/, "")
+    .replace(/\s+(gpu|graphics card)$/, "");
+  return n || null;
+}
+
 export function validateLiveCaptureEvidence(ev, opts = {}) {
   const errors = [];
   if (!ev || typeof ev !== "object") return ["live capture evidence missing"];
@@ -49,8 +64,9 @@ export function validateLiveCaptureEvidence(ev, opts = {}) {
     errors.push("resolvedExecutablePath (absolute) required; basename is not identity");
   else if (!/(^|[\\/])nvidia-smi(\.exe)?$/i.test(ev.resolvedExecutablePath))
     errors.push("resolved executable must be nvidia-smi");
-  if (ev.executableSha256 != null && !/^[0-9a-f]{64}$/.test(ev.executableSha256))
-    errors.push("executableSha256 malformed");
+  if (!ev.executableSha256) errors.push("executableSha256 required");
+  else if (!/^[0-9a-f]{64}$/.test(ev.executableSha256))
+    errors.push("executableSha256 must be 64-char lowercase hex");
   if (!Array.isArray(ev.args) || !ev.args.some((a) => String(a).startsWith("--query-gpu")))
     errors.push("args must include --query-gpu");
   if (ev.exitCode !== 0) errors.push("exitCode must be 0");
@@ -58,7 +74,7 @@ export function validateLiveCaptureEvidence(ev, opts = {}) {
   if (!ev.capturedAt || Number.isNaN(Date.parse(ev.capturedAt))) errors.push("capturedAt invalid");
   else {
     const age = Date.now() - Date.parse(ev.capturedAt);
-    if (age < -5 * 60 * 1000) errors.push("capturedAt is in the future");
+    if (age < -MAX_CLOCK_SKEW_MS) errors.push("capturedAt beyond clock-skew tolerance (future)");
     if (age > maxAge) errors.push("evidence stale (max age " + maxAge + "ms)");
   }
   if (!ev.rawOutput || typeof ev.rawOutput !== "string") errors.push("rawOutput missing");
@@ -118,8 +134,8 @@ export function validateExperimentManifest(m) {
   if (m.executionMode === "LIVE_GPU") {
     const evErrors = validateLiveCaptureEvidence(m.hardware?.liveCapture); // max-age enforced here
     if (m.hardware?.liveCapture?.hardwareModel && m.hardware?.model &&
-        !m.hardware.liveCapture.hardwareModel.includes(m.hardware.model) &&
-        !m.hardware.model.includes(m.hardware.liveCapture.hardwareModel))
+        canonicalHardwareModel(m.hardware.liveCapture.hardwareModel) !==
+        canonicalHardwareModel(m.hardware.model))
       errors.push("hardware identity mismatch between manifest and capture record");
     if (evErrors.length) errors.push("LIVE_GPU requires valid live-capture evidence: " + evErrors.join("; "));
     if (m.hardware?.source === "telemetry_observed")
@@ -147,6 +163,23 @@ export function validateExperimentManifest(m) {
     errors.push("integrity.algorithm must be sha256");
   if (m.integrity?.hash != null && !/^[0-9a-f]{64}$/.test(m.integrity.hash))
     errors.push("integrity.hash malformed");
+  // Nested structural validation: objects must be objects, numbers finite.
+  const nestedObjects = [["hardware", m.hardware], ["results.latency", m.results?.latency],
+    ["results.throughput", m.results?.throughput], ["results.quality", m.results?.quality],
+    ["results.resources", m.results?.resources], ["results.errors", m.results?.errors],
+    ["integrity", m.integrity], ["workload.sampling", m.workload?.sampling]];
+  for (const [name, v] of nestedObjects)
+    if (v != null && (typeof v !== "object" || Array.isArray(v)))
+      errors.push(name + " must be an object or null");
+  const numericFields = [
+    ["results.latency.p50", m.results?.latency?.p50], ["results.latency.p95", m.results?.latency?.p95],
+    ["results.throughput.tokensPerSec", m.results?.throughput?.tokensPerSec],
+    ["results.quality.passRate", m.results?.quality?.passRate],
+    ["results.resources.vramPeakGB", m.results?.resources?.vramPeakGB],
+    ["model.contextLength", m.model?.contextLength], ["workload.batchSize", m.workload?.batchSize]];
+  for (const [name, v] of numericFields)
+    if (v != null && (typeof v !== "number" || !Number.isFinite(v)))
+      errors.push(name + " must be a finite number or null");
   if (m.integrity?.hash) {
     const { integrity, ...rest } = m;
     if (sha256(deterministicStringify(rest)) !== integrity.hash) errors.push("integrity hash mismatch");

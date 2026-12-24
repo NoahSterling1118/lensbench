@@ -136,12 +136,13 @@ test("capture adapter reports NOT_AVAILABLE without GPU tool", async () => {
 test("007C evidence: basename, future, stale, unbound, mismatch rejected", () => {
   const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
   const good = { provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
-    args: ["--query-gpu=name"], exitCode: 0, capturedAt: new Date().toISOString(),
+    executableSha256: "c".repeat(64), args: ["--query-gpu=name"], exitCode: 0, capturedAt: new Date().toISOString(),
     rawOutput: raw, rawOutputSha256: sha256(raw), gpuUuid: "GPU-abc",
     driverVersion: "572.16", hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
   assert.deepStrictEqual(validateLiveCaptureEvidence(good), []);
   assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "nvidia-smi" }).length > 0);
-  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "/tmp/evil/nvidia-smi.exe " }).length >= 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "/tmp/evil/nvidia-smi.exe " }).length > 0,
+    "trailing-space executable name must be rejected");
   assert.ok(validateLiveCaptureEvidence({ ...good, capturedAt: new Date(Date.now()+3600e3).toISOString() })
     .some(e=>e.includes("future")));
   assert.ok(validateLiveCaptureEvidence({ ...good, capturedAt: new Date(Date.now()-25*3600e3).toISOString() })
@@ -175,4 +176,70 @@ test("007C serialization sparse/undefined and manifest schema", () => {
   assert.ok(validateExperimentManifest(bad).length > 0);
   const badHash = base(); badHash.integrity = { algorithm: "md5", hash: "xyz" };
   assert.ok(validateExperimentManifest(badHash).some(e=>e.includes("integrity")));
+});
+
+import { canonicalHardwareModel, MAX_EVIDENCE_AGE_MS } from "../experiment.mjs";
+
+test("007D executable identity enforcement", () => {
+  const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const good = { provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
+    executableSha256: "b".repeat(64), args: ["--query-gpu=name"], exitCode: 0,
+    capturedAt: new Date().toISOString(), rawOutput: raw, rawOutputSha256: sha256(raw),
+    gpuUuid: "GPU-abc", driverVersion: "572.16",
+    hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
+  assert.deepStrictEqual(validateLiveCaptureEvidence(good), []);
+  const noHash = { ...good }; delete noHash.executableSha256;
+  assert.ok(validateLiveCaptureEvidence(noHash).some(e=>e.includes("executableSha256 required")));
+  assert.ok(validateLiveCaptureEvidence({ ...good, executableSha256: "XYZ" }).length > 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, executableSha256: "B".repeat(64) }).length > 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "" }).length > 0);
+  assert.ok(validateLiveCaptureEvidence({ ...good, resolvedExecutablePath: "/usr/bin/fake-smi" }).length > 0);
+});
+
+test("007D exact hardware identity matching", () => {
+  assert.strictEqual(canonicalHardwareModel("NVIDIA GeForce RTX 5080"), "rtx 5080");
+  assert.strictEqual(canonicalHardwareModel("  RTX   5080 "), "rtx 5080");
+  assert.notStrictEqual(canonicalHardwareModel("RTX 5080 Ti"), canonicalHardwareModel("RTX 5080"));
+  assert.notStrictEqual(canonicalHardwareModel("RTX 508"), canonicalHardwareModel("RTX 5080"));
+  assert.strictEqual(canonicalHardwareModel(""), null);
+  const raw = "NVIDIA GeForce RTX 5080 Ti, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const ev = { provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
+    executableSha256: "b".repeat(64), args: ["--query-gpu=name"], exitCode: 0,
+    capturedAt: new Date().toISOString(), rawOutput: raw, rawOutputSha256: sha256(raw),
+    gpuUuid: "GPU-abc", driverVersion: "572.16",
+    hardwareModel: "NVIDIA GeForce RTX 5080 Ti", completeness: 1 };
+  const m = base({ executionMode: "LIVE_GPU",
+    hardware: { model: "RTX 5080", source: "LIVE_CAPTURED", liveCapture: ev } });
+  assert.ok(validateExperimentManifest(m).some(e=>e.includes("mismatch")),
+    "5080 manifest must not match 5080 Ti capture");
+});
+
+test("007D timestamp policy boundaries", () => {
+  const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const mk = (t) => ({ provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
+    executableSha256: "b".repeat(64), args: ["--query-gpu=name"], exitCode: 0,
+    capturedAt: new Date(t).toISOString(), rawOutput: raw, rawOutputSha256: sha256(raw),
+    gpuUuid: "GPU-abc", driverVersion: "572.16",
+    hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 });
+  const now = Date.now();
+  assert.deepStrictEqual(validateLiveCaptureEvidence(mk(now - MAX_EVIDENCE_AGE_MS + 60000)), []);
+  assert.ok(validateLiveCaptureEvidence(mk(now - MAX_EVIDENCE_AGE_MS - 60000)).some(e=>e.includes("stale")));
+  assert.deepStrictEqual(validateLiveCaptureEvidence(mk(now + 4*60000)), []); // within skew
+  assert.ok(validateLiveCaptureEvidence(mk(now + 6*60000)).some(e=>e.includes("future")));
+  assert.ok(validateLiveCaptureEvidence({ ...mk(now), capturedAt: "not-a-date" }).length > 0);
+});
+
+test("007D malformed nested manifests and tampering", () => {
+  const a = base(); a.results = { latency: [1,2,3] };
+  assert.ok(validateExperimentManifest(a).some(e=>e.includes("results.latency")));
+  const b = base(); b.results = { quality: { passRate: "0.9" } };
+  assert.ok(validateExperimentManifest(b).some(e=>e.includes("passRate")));
+  const c = base(); c.hardware = "RTX 5080";
+  assert.ok(validateExperimentManifest(c).length > 0);
+  const d = base(); d.provider = "tampered";
+  assert.ok(validateExperimentManifest(d).some(e=>e.includes("integrity")));
+  // historical v1.7.0-style manifest remains readable (not LIVE_GPU)
+  const hist = base({ executionMode: "LIVE_MODEL",
+    hardware: { model: "RTX 5080", source: "telemetry_observed" } });
+  assert.deepStrictEqual(validateExperimentManifest(hist), []);
 });

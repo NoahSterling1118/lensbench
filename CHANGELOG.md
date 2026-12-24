@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.3 — 2026-12-24
+
+Evidence validation repair (007D):
+- Executable identity: resolved absolute path AND 64-char lowercase
+  SHA256 file hash required; bounded identity/tamper evidence only,
+  never hardware attestation
+- Exact canonical hardware matching (RTX 5080 != RTX 5080 Ti);
+  substring matching removed
+- Explicit timestamp policy: 5-minute clock-skew tolerance, strict
+  24h maximum age, boundary-tested
+- Nested manifest schema validation (hardware/model/workload/results/
+  latency/throughput/quality/resources/integrity/evidence)
+- Tautological test assertion replaced; adversarial regression tests
+- CI actions upgraded checkout/setup-node v4 -> v5
+- Tests: 58/58
+
 ## 1.7.2 — 2026-12-24
 
 Experiment provenance & scientific validity hardening (007C):
