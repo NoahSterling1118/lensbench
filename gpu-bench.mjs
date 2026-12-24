@@ -1,7 +1,7 @@
 // LensBench inference endpoint benchmark.
 // Measures latency / TTFT (first content event) / chunk intervals /
 // throughput / concurrency. Percentile convention: nearest-rank with
-// index floor(q*n) clamped to n-1 (documented; small-n p99 == max).
+// rank=ceil(q*n), index=rank-1 (documented; small-n p99 == max).
 // behaviour of any OpenAI-compatible inference endpoint (e.g. a self-hosted
 // NVIDIA NIM container, Triton with an OpenAI-compatible frontend, vLLM,
 // Ollama). It makes no GPU claims by itself: hardware, driver, precision and
@@ -10,9 +10,11 @@
 import { performance } from "node:perf_hooks";
 
 export function percentile(sorted, q) {
-  if (!sorted.length) return null;
-  const idx = Math.min(sorted.length - 1, Math.floor(q * sorted.length));
-  return sorted[idx];
+  if (!Array.isArray(sorted) || !sorted.length) return null;
+  if (typeof q !== "number" || !(q > 0) || q > 1) return null;
+  // Nearest-rank, one-based: rank = ceil(q*n), index = rank-1.
+  const rank = Math.ceil(q * sorted.length);
+  return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1];
 }
 
 export function summarize(samples) {

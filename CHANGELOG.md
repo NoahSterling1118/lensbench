@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.7.1 — 2026-12-24
+
+Scientific integrity hardening (INCREMENT_007B):
+- Percentile fixed to nearest-rank rank=ceil(q*n); boundary tests
+- Telemetry provenance states OPERATOR_SUPPLIED / PARSED_INPUT /
+  LIVE_CAPTURED / NOT_AVAILABLE; CSV parsing never authenticates
+  hardware; LIVE_GPU requires validated live-capture evidence
+  (executable, args, exit code, timestamp, raw output SHA256, GPU UUID)
+- Pareto: missing dimensions are INCOMPARABLE, never favorable
+- Quantization pairing: missing fields => INSUFFICIENT_EVIDENCE,
+  mismatches => INCOMPARABLE; quality vs hardware comparability split;
+  two missing fingerprints never pair
+- Manifest validation hardened (types, provenance, timestamps);
+  deterministic serialization rejects unsupported values; v1.7.0
+  manifests remain readable, legacy source string never grants LIVE_GPU
+- Tests: 51/51
+
 ## 1.7.0 — 2026-12-24
 
 - Benchmark measurement semantics corrected: SSE content chunks are no

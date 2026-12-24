@@ -34,9 +34,10 @@ licences (verify each model licence before download).
    Repeat at concurrency 4 and 8.
 5. Quality (same endpoint): `node cli.mjs run --mode live --endpoint http://127.0.0.1:11434/v1 --model <tag> --format json --out quality.json`
 6. Build experiment manifest (experiment.mjs) with telemetry-observed
-   hardware only if parsed from real `nvidia-smi` output; otherwise
-   `source: operator_supplied` and executionMode stays LIVE_MODEL,
-   never LIVE_GPU.
+   hardware only via a LIVE_CAPTURED evidence record (real nvidia-smi
+   execution with raw output + SHA256 + GPU UUID); parsed CSV text is
+   PARSED_INPUT and operator notes are OPERATOR_SUPPLIED — neither can
+   support LIVE_GPU, which then stays LIVE_MODEL.
 7. Quantization comparison: repeat with a second quantization of the
    same model revision; compare with `compareQuantization` (paired
    dataset fingerprint required).
