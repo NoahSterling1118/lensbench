@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/logic.test.js tests/integration.test.mjs tests/gpu-bench.test.mjs tests/experiment.test.mjs"
+    "test": "node --test tests/logic.test.js tests/integration.test.mjs tests/gpu-bench.test.mjs tests/experiment.test.mjs tests/exp008-audit.test.mjs"
   },
   "engines": {
     "node": ">=18"
