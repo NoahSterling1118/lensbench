@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.5 — 2026-12-24
+
+Final evidence gate correction (007F; validator baseline frozen):
+- Offline validation caps evidence at LIVE_CAPTURED; INTEGRITY_VERIFIED
+  only via verifyEvidenceLive() recomputing executable bytes on-machine;
+  fake hashes, missing/replaced executables and self-asserted
+  verification fail closed
+- Capture TOCTOU hardening: canonical realpath, file identity + hash
+  checked before/after execution; residual privileged-attacker race
+  documented, not claimed protected
+- Integer semantic validation for count fields; continuous measures
+  and legitimate zeros preserved
+- Tests: 63/63
+
 ## 1.7.4 — 2026-12-24
 
 Final evidence validation (007E):

@@ -199,12 +199,18 @@ export function validateExperimentManifest(m) {
     ["results.errors.count", m.results?.errors?.count, 0, 1e9],
     ["results.errors.rate", m.results?.errors?.rate, 0, 1]
   ];
+  const integerFields = new Set(["workload.batchSize", "workload.concurrency",
+    "workload.warmup", "workload.repetitions", "workload.inputTokens",
+    "workload.outputTokens", "workload.contextLength", "model.contextLength",
+    "results.errors.count"]);
   for (const [name, v, min, max] of numericFields) {
     if (v == null) continue; // missing measurement stays null
     if (typeof v !== "number" || !Number.isFinite(v))
       errors.push(name + " must be a finite number or null");
     else if (v < min || v > max)
       errors.push(name + " out of range [" + min + "," + max + "]: " + v);
+    else if (integerFields.has(name) && !Number.isInteger(v))
+      errors.push(name + " must be an integer: " + v);
   }
   if (m.integrity?.hash) {
     const { integrity, ...rest } = m;
@@ -334,8 +340,13 @@ export async function captureNvidiaTelemetry(opts = {}) {
   for (const c of candidates) { try { fs.accessSync(c, fs.constants.X_OK); resolved = c; break; } catch {} }
   if (!resolved) return { provenance: "NOT_AVAILABLE",
     reason: "nvidia-smi executable not found on PATH (identity unverifiable)" };
-  let executableSha256 = null;
-  try { executableSha256 = sha256(fs.readFileSync(resolved)); } catch {}
+  let executableSha256 = null, fileIdentityBefore = null;
+  try {
+    resolved = fs.realpathSync(resolved); // canonical path, symlink-resolved
+    const st = fs.statSync(resolved);
+    fileIdentityBefore = st.dev + ":" + st.ino;
+    executableSha256 = sha256(fs.readFileSync(resolved));
+  } catch {}
   const executable = resolved;
   const args = ["--query-gpu=name,uuid,driver_version,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw",
                 "--format=csv,noheader,nounits"];
@@ -350,6 +361,20 @@ export async function captureNvidiaTelemetry(opts = {}) {
         const raw = String(stdout);
         const f = raw.trim().split("\n")[0].split(",").map((x) => x.trim());
         const fields = [f[4], f[5], f[6], f[7]].filter((v) => v && v !== "[N/A]").length;
+        // TOCTOU check: identity + hash after execution must match before.
+        // Residual limitation: a privileged attacker can still race the
+        // window between check and exec; no protection is claimed there.
+        let toctouOk = false;
+        try {
+          const st = fs.statSync(resolved);
+          toctouOk = (st.dev + ":" + st.ino) === fileIdentityBefore &&
+                     sha256(fs.readFileSync(resolved)) === executableSha256;
+        } catch {}
+        if (!toctouOk) {
+          resolve({ provenance: "NOT_AVAILABLE",
+                    reason: "executable identity changed during capture (TOCTOU); evidence discarded" });
+          return;
+        }
         resolve({
           provenance: "LIVE_CAPTURED", executable, resolvedExecutablePath: resolved,
           executableSha256, args,
@@ -374,11 +399,11 @@ export function evidenceState(evidence, manifestErrors) {
   if (evidence.provenance === "OPERATOR_SUPPLIED") return "OPERATOR_SUPPLIED";
   if (evidence.provenance === "PARSED_INPUT") return "PARSED_INPUT";
   if (evidence.provenance === "LIVE_CAPTURED") {
-    // INTEGRITY_VERIFIED = live-captured record whose hashes/bindings/
-    // freshness validate. Still not hardware attestation.
-    return validateLiveCaptureEvidence(evidence).length === 0 &&
-           !(manifestErrors && manifestErrors.length)
-      ? "INTEGRITY_VERIFIED" : "LIVE_CAPTURED";
+    // Offline structural validation can never award INTEGRITY_VERIFIED:
+    // a well-formed 64-char hash string proves nothing about actual bytes.
+    // INTEGRITY_VERIFIED requires verifyEvidenceLive() on the capture
+    // machine. Exported manifests retain this limitation explicitly.
+    return "LIVE_CAPTURED";
   }
   return "NOT_AVAILABLE"; // unknown/self-asserted provenance earns nothing
 }
@@ -406,4 +431,25 @@ export function offlineEvidenceNote() {
          "freshness). It cannot prove the executable was genuine NVIDIA software, " +
          "that capture ran on the claimed GPU, or that raw output was not fabricated " +
          "before hashing. SHA256 is tamper-evidence, never hardware attestation.";
+}
+
+// Live verification path: the ONLY route to INTEGRITY_VERIFIED.
+// Recomputes executable bytes on this machine and revalidates structure.
+// Fails closed on missing/unreadable/replaced executable or any error.
+// Caller-supplied verification results are never accepted as input.
+export async function verifyEvidenceLive(evidence) {
+  if (!evidence || evidence.provenance !== "LIVE_CAPTURED")
+    return { state: evidenceState(evidence), verified: false,
+             reason: "not a live-captured record" };
+  const structural = validateLiveCaptureEvidence(evidence);
+  if (structural.length)
+    return { state: "LIVE_CAPTURED", verified: false, reason: structural.join("; ") };
+  const exe = await verifyExecutableOnMachine(evidence);
+  if (!exe.verified)
+    return { state: "LIVE_CAPTURED", verified: false,
+             reason: exe.reason || "executable bytes do not match recorded hash" };
+  return { state: "INTEGRITY_VERIFIED", verified: true,
+           note: "executable bytes verified on this machine at verification time; " +
+                 "historical capture evidence is not upgraded retroactively and " +
+                 "this is not hardware attestation" };
 }

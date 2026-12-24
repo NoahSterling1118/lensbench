@@ -271,7 +271,7 @@ test("007E evidence state machine: no self-promotion", () => {
     capturedAt: new Date().toISOString(), rawOutput: raw, rawOutputSha256: sha256(raw),
     gpuUuid: "GPU-abc", driverVersion: "572.16",
     hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
-  assert.strictEqual(evidenceState(ev), "INTEGRITY_VERIFIED");
+  assert.strictEqual(evidenceState(ev), "LIVE_CAPTURED"); // offline never promotes (007F)
   const tampered = { ...ev, rawOutput: raw.replace("5080", "4090") };
   assert.strictEqual(evidenceState(tampered), "LIVE_CAPTURED"); // integrity fails, no promotion
 });
@@ -295,4 +295,47 @@ test("007E complete numeric schema rejects invalid values", () => {
   const zeros = base({ results: { quality: { passRate: 0 }, latency: { p50: 0 },
     resources: { gpuUtilizationPct: 0, vramPeakGB: 0 } } });
   assert.deepStrictEqual(validateExperimentManifest(zeros), []); // legitimate zero preserved
+});
+
+import { verifyEvidenceLive } from "../experiment.mjs";
+
+test("007F fake hash / missing / replaced executable cannot promote", async () => {
+  const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const mk = (over={}) => ({ provenance: "LIVE_CAPTURED",
+    resolvedExecutablePath: "/usr/bin/nvidia-smi", executableSha256: "f".repeat(64),
+    args: ["--query-gpu=name"], exitCode: 0, capturedAt: new Date().toISOString(),
+    rawOutput: raw, rawOutputSha256: sha256(raw), gpuUuid: "GPU-abc",
+    driverVersion: "572.16", hardwareModel: "NVIDIA GeForce RTX 5080",
+    completeness: 1, ...over });
+  // fake well-formed hash, offline: no promotion
+  assert.strictEqual(evidenceState(mk()), "LIVE_CAPTURED");
+  // fake hash, live check: executable missing/mismatched -> fail closed
+  assert.strictEqual((await verifyEvidenceLive(mk())).verified, false);
+  // self-asserted verified flag ignored
+  assert.strictEqual((await verifyEvidenceLive(mk({ verified: true, state: "INTEGRITY_VERIFIED" }))).verified, false);
+  // genuine local record: real file bytes match -> INTEGRITY_VERIFIED only via live path
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lb-"));
+  const exe = path.join(dir, "nvidia-smi");
+  fs.writeFileSync(exe, "genuine-bytes");
+  const genuine = mk({ resolvedExecutablePath: exe, executableSha256: sha256("genuine-bytes") });
+  assert.strictEqual(evidenceState(genuine), "LIVE_CAPTURED"); // offline still capped
+  const live = await verifyEvidenceLive(genuine);
+  assert.strictEqual(live.state, "INTEGRITY_VERIFIED");
+  fs.writeFileSync(exe, "replaced");
+  assert.strictEqual((await verifyEvidenceLive(genuine)).verified, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("007F integer semantic validation", () => {
+  for (const [over, field] of [
+    [{ workload: { batchSize: 1.5 } }, "batchSize"],
+    [{ workload: { concurrency: 2.5 } }, "concurrency"],
+    [{ workload: { repetitions: 0.5 } }, "repetitions"],
+    [{ workload: { inputTokens: 10.2 } }, "inputTokens"]
+  ]) {
+    assert.ok(validateExperimentManifest(base(over)).some(e => e.includes(field)), field);
+  }
+  const ok = base({ workload: { batchSize: 1, concurrency: 4, warmup: 0, repetitions: 3 },
+                    results: { latency: { p50: 12.75 }, resources: { temperatureC: 61.5, powerW: 210.25 } } });
+  assert.deepStrictEqual(validateExperimentManifest(ok), []); // continuous + zero preserved
 });

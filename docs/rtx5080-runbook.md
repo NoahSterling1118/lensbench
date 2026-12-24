@@ -98,3 +98,14 @@ Record each item in the experiment manifest; missing = null, never zero.
       as an error result, not hidden
 - [ ] Evidence bundle exported with manifest integrity hash; offline
       limits understood (consistency only, no hardware attestation)
+
+## Verification limits (007F — baseline frozen)
+
+Offline manifest inspection caps evidence at LIVE_CAPTURED.
+INTEGRITY_VERIFIED is awarded only by verifyEvidenceLive() recomputing
+executable bytes on the capture machine; exported manifests retain this
+limitation and historical evidence is never upgraded retroactively.
+Capture checks canonical path + file identity (dev:ino) + hash before
+and after execution; residual TOCTOU against privileged attackers is
+not claimed as protected. Evidence-validator redesign stops here;
+next phase is owner-operated RTX 5080 experimentation.
