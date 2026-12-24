@@ -19,6 +19,7 @@ const require = createRequire(import.meta.url);
 const LB = require("./logic.js");
 const BENCH = require("./benchmarks.js");
 const AGENT = require("./agent-scenarios.js");
+const { benchmarkEndpoint } = await import("./gpu-bench.mjs");
 import { createHash } from "node:crypto";
 
 function parseArgs(argv) {
@@ -206,6 +207,25 @@ if (cmd === "compare") {
     citationCases: BENCH.CITATION_CASES.length, multimodalCases: mm.cases.length,
     agentScenarios: AGENT.SCENARIOS.length, problems }, null, 2));
   if (problems.length) process.exit(1);
+} else if (cmd === "bench-endpoint") {
+  const args = parseArgs(process.argv.slice(3));
+  if (!args.endpoint || !args.model) {
+    console.error(JSON.stringify({ error: "usage", details: ["bench-endpoint requires --endpoint URL --model NAME"] }));
+    process.exit(2);
+  }
+  const result = await benchmarkEndpoint({
+    endpoint: args.endpoint, model: args.model,
+    prompt: args.prompt || "Explain in one sentence what a GPU does.",
+    requests: parseInt(args.requests || "10", 10),
+    concurrency: parseInt(args.concurrency || "1", 10),
+    warmup: parseInt(args.warmup || "2", 10),
+    maxTokens: parseInt(args["max-tokens"] || "64", 10),
+    apiKey: process.env.LENSBENCH_API_KEY || null,
+    hardware: args.hardware || null,
+    executionMode: args["execution-mode"] || "LIVE_MODEL"
+  });
+  console.log(JSON.stringify(result, null, 2));
+  if (result.summary.errors === result.summary.requests) process.exit(1);
 } else if (cmd === "help" || cmd === "--help") {
   console.log(`LensBench CLI
 Commands:
@@ -213,6 +233,7 @@ Commands:
   tools       Simulated tool-calling suite
   citations   Frozen-corpus citation suite
   agent       Simulated agent reliability scenarios (DEMO reference policy)
+  bench-endpoint  Inference endpoint latency/TTFT/throughput benchmark\n                  (--endpoint URL --model NAME --concurrency N --hardware TEXT)
   validate    Dataset integrity checks (ids, multimodal asset hashes)
   compare     Paired comparison + manifest diff + compatibility (a.json b.json)
 Options: --mode demo|live --format md|json|csv --out FILE --threshold 0..1

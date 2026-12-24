@@ -277,6 +277,8 @@
     openai:     { label: "OpenAI", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini", needsKey: true },
     openrouter: { label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", needsKey: true },
     ollama:     { label: "Ollama (local)", endpoint: "http://127.0.0.1:11434/v1", model: "llama3.1", needsKey: false },
+    nim:        { label: "NVIDIA NIM (local container)", endpoint: "http://127.0.0.1:8000/v1", model: "meta/llama-3.1-8b-instruct", needsKey: false },
+    "nvidia-api": { label: "NVIDIA API Catalog (hosted NIM)", endpoint: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.1-8b-instruct", needsKey: true },
     custom:     { label: "Custom OpenAI-compatible", endpoint: "", model: "", needsKey: true }
   };
 

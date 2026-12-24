@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.0 — 2026-12-23
+
+- NVIDIA ecosystem alignment (independent project; no affiliation claimed):
+  research matrix, DLI zero-cost roadmap, opportunity matrix, hardware
+  compatibility report in research/nvidia-ecosystem-2026-12.md
+- Inference endpoint benchmark (gpu-bench.mjs, `cli bench-endpoint`):
+  warm-up separation, latency/TTFT/inter-token percentiles, throughput,
+  concurrency sweeps for OpenAI-compatible endpoints (NIM/Triton/vLLM);
+  results without hardware metadata are labelled endpoint timings,
+  not GPU benchmarks; MOCK_VERIFIED, live GPU NOT_TESTED
+- Provider presets: NVIDIA NIM local container, NVIDIA API Catalog
+- Tests: 38/38
+
 ## 1.5.0 — 2026-12-23
 
 - Multimodal V2: 12 cases (scatter, stacked, flowchart, multilingual added),
