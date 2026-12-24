@@ -44,7 +44,7 @@ test("phase-a script collects no GPU UUID, process list, or account name", () =>
 });
 
 test("only executed process is nvidia-smi by resolved path with timeout", () => {
-  assert.match(ps1, /\$psi\.FileName = \$smi\.Source/);
+  assert.match(ps1, /\$psi\.FileName = \$smi\.ResolvedPath/);
   assert.match(ps1, /WaitForExit\(30000\)/);
   assert.doesNotMatch(ps1, /Start-Process/);
 });
@@ -55,4 +55,69 @@ test("experiment config states provider seed/token semantics honestly", () => {
   assert.match(config, /TensorRT-LLM \/ NIM seed support is NOT_VERIFIED/);
   assert.match(config, /num_ctx=4096/);
   assert.match(config, /missing = null/);
+});
+
+// --- REVISION 3: executable resolution gate (adversarial) ---
+// These are static source checks plus a specification model of the
+// fail-closed decision table. They do not execute PowerShell and do
+// not represent the Owner's workstation.
+
+test("resolution gate accepts only CommandType=Application", () => {
+  assert.match(ps1, /CommandType -ne \[System\.Management\.Automation\.CommandTypes\]::Application/);
+  assert.match(ps1, /command_type_not_application/);
+});
+
+test("resolution gate validates path, existence, readability, SHA256", () => {
+  assert.match(ps1, /IsPathRooted/);
+  assert.match(ps1, /invalid_path/);
+  assert.match(ps1, /Test-Path -LiteralPath \$path -PathType Leaf/);
+  assert.match(ps1, /missing_executable/);
+  assert.match(ps1, /unreadable_executable/);
+  assert.match(ps1, /sha256_unavailable/);
+  assert.ok(ps1.includes('^[0-9a-f]{64}$'));
+});
+
+test("nvidia-smi executes only the accepted resolved path", () => {
+  assert.match(ps1, /Resolve-Application "nvidia-smi" \$true/);
+  assert.match(ps1, /\$psi\.FileName = \$smi\.ResolvedPath/);
+  assert.doesNotMatch(ps1, /\$psi\.FileName = \$smi\.Source/);
+  assert.match(ps1, /nvidia_smi: NOT_AVAILABLE reason=/);
+  assert.match(ps1, /nvidia_smi_resolved_path:/);
+  assert.match(ps1, /nvidia_smi_display_path:/);
+});
+
+test("specification model: adversarial command types never execute", () => {
+  // Mirror of the script's decision table, in evaluation order.
+  const decide = ({ found = true, type = "Application", rooted = true, exe = true, leaf = true, readable = true, sha = true }) => {
+    if (!found) return "not_found";
+    if (type !== "Application") return "command_type_not_application";
+    if (!rooted) return "invalid_path";
+    if (!exe) return "invalid_path_not_exe";
+    if (!leaf) return "missing_executable";
+    if (!readable) return "unreadable_executable";
+    if (!sha) return "sha256_unavailable";
+    return "accepted";
+  };
+  assert.equal(decide({ type: "Alias" }), "command_type_not_application");
+  assert.equal(decide({ type: "Function" }), "command_type_not_application");
+  assert.equal(decide({ type: "ExternalScript" }), "command_type_not_application");
+  assert.equal(decide({ type: "Cmdlet" }), "command_type_not_application");
+  assert.equal(decide({ found: false }), "not_found");
+  assert.equal(decide({ rooted: false }), "invalid_path");
+  assert.equal(decide({ exe: false }), "invalid_path_not_exe");
+  assert.equal(decide({ leaf: false }), "missing_executable");
+  assert.equal(decide({ readable: false }), "unreadable_executable");
+  assert.equal(decide({ sha: false }), "sha256_unavailable");
+  assert.equal(decide({}), "accepted");
+  // Every rejection reason in the model exists verbatim in the script.
+  for (const reason of ["not_found", "command_type_not_application", "invalid_path",
+    "invalid_path_not_exe", "missing_executable", "unreadable_executable", "sha256_unavailable"]) {
+    assert.ok(ps1.includes(`"${reason}"`), `script missing reason ${reason}`);
+  }
+});
+
+test("script contains no PowerShell 7-only syntax (static inspection)", () => {
+  assert.doesNotMatch(ps1, /\?\?|\?\.|&&|\|\|/);
+  assert.doesNotMatch(ps1, /ForEach-Object\s+-Parallel/);
+  assert.doesNotMatch(ps1, /\bternary\b/);
 });

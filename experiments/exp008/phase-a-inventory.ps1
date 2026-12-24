@@ -64,6 +64,54 @@ function FileSha256($p) {
   try { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() }
   catch { return "NOT_AVAILABLE" }
 }
+function Resolve-Application($name, $requireExe) {
+  # Fail-closed command resolution. Get-Command may return an alias,
+  # function, cmdlet or external script shadowing a real executable;
+  # only CommandType=Application with a valid absolute path to an
+  # existing, readable file whose SHA256 computes successfully is
+  # accepted. Any failure returns Accepted=false with a reason; the
+  # caller records NOT_AVAILABLE and must not execute anything.
+  $result = [PSCustomObject]@{
+    Accepted = $false; Reason = "not_found"; CommandType = "NOT_AVAILABLE"
+    ResolvedPath = $null; DisplayPath = "NOT_AVAILABLE"; Sha256 = "NOT_AVAILABLE"
+  }
+  $cmd = Get-Command $name -ErrorAction SilentlyContinue
+  if (-not $cmd) { return $result }
+  $result.CommandType = $cmd.CommandType.ToString()
+  if ($cmd.CommandType -ne [System.Management.Automation.CommandTypes]::Application) {
+    $result.Reason = "command_type_not_application"
+    return $result
+  }
+  $path = $cmd.Source
+  if (-not $path -or -not [IO.Path]::IsPathRooted($path)) {
+    $result.Reason = "invalid_path"
+    return $result
+  }
+  if ($requireExe -and [IO.Path]::GetExtension($path) -ine ".exe") {
+    $result.Reason = "invalid_path_not_exe"
+    return $result
+  }
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    $result.Reason = "missing_executable"
+    return $result
+  }
+  try {
+    $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { if ($fs.Length -le 0) { $result.Reason = "unreadable_executable"; return $result } }
+    finally { $fs.Dispose() }
+  } catch { $result.Reason = "unreadable_executable"; return $result }
+  $hash = FileSha256 $path
+  if ($hash -notmatch "^[0-9a-f]{64}$") {
+    $result.Reason = "sha256_unavailable"
+    return $result
+  }
+  $result.Accepted = $true
+  $result.Reason = "accepted"
+  $result.ResolvedPath = $path
+  $result.DisplayPath = Redact $path
+  $result.Sha256 = $hash
+  return $result
+}
 
 try {
   Log "=== LensBench EXP008 Phase A inventory (read-only) ==="
@@ -84,12 +132,21 @@ try {
   # --- GPU: sole executed external process, full path, hard timeout ---
   # No GPU UUID and no per-process list: persistent hardware IDs and
   # running-process names are personal data Phase A does not need.
-  $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-  if ($smi) {
-    Log ("nvidia_smi_path: " + (Redact $smi.Source))
-    Log ("nvidia_smi_sha256: " + (FileSha256 $smi.Source))
+  $smi = Resolve-Application "nvidia-smi" $true
+  Log ("nvidia_smi_command_type: " + $smi.CommandType)
+  if (-not $smi.Accepted) {
+    # Alias/function/script shadow, missing/invalid path, unreadable
+    # bytes or unavailable SHA256: do not execute; inventory continues.
+    Log ("nvidia_smi: NOT_AVAILABLE reason=" + $smi.Reason)
+  } else {
+    # Resolved path (the exact file executed) is recorded separately
+    # from the redacted display path; Redact only alters the profile
+    # prefix, so no account name is recorded either way.
+    Log ("nvidia_smi_resolved_path: " + (Redact $smi.ResolvedPath))
+    Log ("nvidia_smi_display_path: " + $smi.DisplayPath)
+    Log ("nvidia_smi_sha256: " + $smi.Sha256)
     $psi = New-Object Diagnostics.ProcessStartInfo
-    $psi.FileName = $smi.Source
+    $psi.FileName = $smi.ResolvedPath
     $psi.Arguments = "--query-gpu=name,driver_version,memory.total,memory.used,temperature.gpu,power.draw,utilization.gpu --format=csv"
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -107,22 +164,24 @@ try {
       if ($stderr.Result) { Log ("nvidia_smi_stderr: " + $stderr.Result.Trim()) }
       Log ("nvidia_smi_exit_code: " + $proc.ExitCode)
     }
-  } else { Log "nvidia_smi: NOT_AVAILABLE" }
+  }
 
   # --- Tools/runtimes: presence + identity of the file only ---
   # Installed != executable found != responding. Nothing here is run,
   # so no loopback network call can auto-start a runtime service or
   # write runtime logs under the user profile on C:.
   foreach ($tool in @("ollama", "llama-cli", "llama-server", "nvcc", "python", "node", "docker", "wsl")) {
-    $c = Get-Command $tool -ErrorAction SilentlyContinue
-    if ($c) {
+    $c = Resolve-Application $tool $false
+    Log ("tool_${tool}_command_type: " + $c.CommandType)
+    if ($c.Accepted) {
       Log ("tool_${tool}_executable_found: true")
-      Log ("tool_${tool}_path: " + (Redact $c.Source))
-      Log ("tool_${tool}_sha256: " + (FileSha256 $c.Source))
-      try { Log ("tool_${tool}_file_version: " + (Get-Item -LiteralPath $c.Source).VersionInfo.FileVersion) }
+      Log ("tool_${tool}_resolved_path: " + (Redact $c.ResolvedPath))
+      Log ("tool_${tool}_display_path: " + $c.DisplayPath)
+      Log ("tool_${tool}_sha256: " + $c.Sha256)
+      try { Log ("tool_${tool}_file_version: " + (Get-Item -LiteralPath $c.ResolvedPath).VersionInfo.FileVersion) }
       catch { Log ("tool_${tool}_file_version: NOT_AVAILABLE") }
     } else {
-      Log ("tool_${tool}_executable_found: false")
+      Log ("tool_${tool}_executable_found: false reason=" + $c.Reason)
     }
   }
   Log "runtime_installed: NOT_CONFIRMED (executable presence is not installation proof)"
