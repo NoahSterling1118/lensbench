@@ -243,3 +243,56 @@ test("007D malformed nested manifests and tampering", () => {
     hardware: { model: "RTX 5080", source: "telemetry_observed" } });
   assert.deepStrictEqual(validateExperimentManifest(hist), []);
 });
+
+import { evidenceState, verifyExecutableOnMachine, offlineEvidenceNote } from "../experiment.mjs";
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+
+test("007E executable replacement detection (live process)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lb-"));
+  const exe = path.join(dir, "nvidia-smi");
+  fs.writeFileSync(exe, "original-bytes");
+  const ev = { resolvedExecutablePath: exe, executableSha256: sha256("original-bytes") };
+  assert.strictEqual((await verifyExecutableOnMachine(ev)).verified, true);
+  fs.writeFileSync(exe, "replaced-bytes"); // executable replacement
+  const after = await verifyExecutableOnMachine(ev);
+  assert.strictEqual(after.verified, false);
+  assert.notStrictEqual(after.actualSha256, after.recordedSha256);
+  assert.ok(offlineEvidenceNote().includes("never hardware attestation"));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("007E evidence state machine: no self-promotion", () => {
+  assert.strictEqual(evidenceState(null), "NOT_AVAILABLE");
+  assert.strictEqual(evidenceState({ provenance: "VERIFIED_HARDWARE_IDENTITY" }), "NOT_AVAILABLE");
+  assert.strictEqual(evidenceState({ provenance: "PARSED_INPUT" }), "PARSED_INPUT");
+  const raw = "NVIDIA GeForce RTX 5080, GPU-abc, 572.16, 16384, 8192, 73, 61, 210";
+  const ev = { provenance: "LIVE_CAPTURED", resolvedExecutablePath: "/usr/bin/nvidia-smi",
+    executableSha256: "b".repeat(64), args: ["--query-gpu=name"], exitCode: 0,
+    capturedAt: new Date().toISOString(), rawOutput: raw, rawOutputSha256: sha256(raw),
+    gpuUuid: "GPU-abc", driverVersion: "572.16",
+    hardwareModel: "NVIDIA GeForce RTX 5080", completeness: 1 };
+  assert.strictEqual(evidenceState(ev), "INTEGRITY_VERIFIED");
+  const tampered = { ...ev, rawOutput: raw.replace("5080", "4090") };
+  assert.strictEqual(evidenceState(tampered), "LIVE_CAPTURED"); // integrity fails, no promotion
+});
+
+test("007E complete numeric schema rejects invalid values", () => {
+  const cases = [
+    [{ results: { quality: { passRate: 1.5 } } }, "passRate"],
+    [{ results: { resources: { gpuUtilizationPct: 140 } } }, "gpuUtilizationPct"],
+    [{ results: { latency: { p50: -1 } } }, "p50"],
+    [{ results: { throughput: { tokensPerSec: "40" } } }, "tokensPerSec"],
+    [{ workload: { concurrency: 1e12 } }, "concurrency"]
+  ];
+  for (const [over, field] of cases) {
+    const m = base(over);
+    assert.ok(validateExperimentManifest(m).some(e => e.includes(field)), field);
+  }
+  const nan = base(); nan.results.errors = { rate: NaN };
+  assert.ok(validateExperimentManifest(nan).some(e => e.includes("rate")));
+  const inf = base(); inf.results.latency = { p50: Infinity };
+  assert.ok(validateExperimentManifest(inf).some(e => e.includes("p50")));
+  const zeros = base({ results: { quality: { passRate: 0 }, latency: { p50: 0 },
+    resources: { gpuUtilizationPct: 0, vramPeakGB: 0 } } });
+  assert.deepStrictEqual(validateExperimentManifest(zeros), []); // legitimate zero preserved
+});

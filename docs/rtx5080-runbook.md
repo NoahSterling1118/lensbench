@@ -80,3 +80,21 @@ commands. Results without this bundle are not publishable GPU claims.
   quantization config) and paired hardware fields (provider/engine/
   runtime/GPU UUID/driver/CUDA/mode/batch/concurrency); missing fields
   yield INSUFFICIENT_EVIDENCE, never a silent pass.
+
+## Owner-operated validation checklist (007E, prepare-only)
+
+Record each item in the experiment manifest; missing = null, never zero.
+- [ ] Driver + GPU identity: `nvidia-smi` name/UUID/driver captured via
+      LIVE_CAPTURED evidence (resolved path + executable hash)
+- [ ] VRAM capacity/utilization before, during, after load
+- [ ] Temperature + power draw under sustained load
+- [ ] Model load time + warm-up requests (excluded, reported)
+- [ ] TTFT (first content event) p50/p95
+- [ ] Tokens/sec from provider usage only (null if unreported)
+- [ ] Latency p50/p95/p99 at concurrency 1/4/8
+- [ ] Quantization pair: same model revision/dataset/prompt/sampling,
+      quality + performance + VRAM compared with pairing rules
+- [ ] Memory pressure: longest context that fits; OOM behaviour recorded
+      as an error result, not hidden
+- [ ] Evidence bundle exported with manifest integrity hash; offline
+      limits understood (consistency only, no hardware attestation)

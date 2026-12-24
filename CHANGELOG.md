@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.4 — 2026-12-24
+
+Final evidence validation (007E):
+- Live-process executable verification (recompute hash of actual bytes,
+  replacement detection); offline inspection limits documented;
+  caller-supplied hashes never trusted
+- Complete numeric schema: every numeric field has range/type rule
+  (25 fields); NaN/Infinity/strings/out-of-range rejected, zero kept
+- Evidence state machine NOT_AVAILABLE < OPERATOR_SUPPLIED <
+  PARSED_INPUT < LIVE_CAPTURED < INTEGRITY_VERIFIED;
+  VERIFIED_HARDWARE_IDENTITY unavailable, no self-promotion
+- Adversarial tests: executable replacement, self-asserted provenance,
+  modified telemetry, numeric tampering
+- RTX 5080 owner validation checklist (prepare-only)
+- Tests: 61/61
+
 ## 1.7.3 — 2026-12-24
 
 Evidence validation repair (007D):

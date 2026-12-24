@@ -171,18 +171,46 @@ export function validateExperimentManifest(m) {
   for (const [name, v] of nestedObjects)
     if (v != null && (typeof v !== "object" || Array.isArray(v)))
       errors.push(name + " must be an object or null");
+  // Every numeric field has an explicit rule: [path, value, min, max]
   const numericFields = [
-    ["results.latency.p50", m.results?.latency?.p50], ["results.latency.p95", m.results?.latency?.p95],
-    ["results.throughput.tokensPerSec", m.results?.throughput?.tokensPerSec],
-    ["results.quality.passRate", m.results?.quality?.passRate],
-    ["results.resources.vramPeakGB", m.results?.resources?.vramPeakGB],
-    ["model.contextLength", m.model?.contextLength], ["workload.batchSize", m.workload?.batchSize]];
-  for (const [name, v] of numericFields)
-    if (v != null && (typeof v !== "number" || !Number.isFinite(v)))
+    ["hardware.vramGB", m.hardware?.vramGB, 0, 10000],
+    ["model.contextLength", m.model?.contextLength, 1, 10000000],
+    ["workload.inputTokens", m.workload?.inputTokens, 0, 1e9],
+    ["workload.outputTokens", m.workload?.outputTokens, 0, 1e9],
+    ["workload.batchSize", m.workload?.batchSize, 1, 100000],
+    ["workload.concurrency", m.workload?.concurrency, 1, 100000],
+    ["workload.warmup", m.workload?.warmup, 0, 100000],
+    ["workload.repetitions", m.workload?.repetitions, 1, 1000000],
+    ["workload.contextLength", m.workload?.contextLength, 1, 10000000],
+    ["results.latency.p50", m.results?.latency?.p50, 0, 1e9],
+    ["results.latency.p95", m.results?.latency?.p95, 0, 1e9],
+    ["results.latency.p99", m.results?.latency?.p99, 0, 1e9],
+    ["results.latency.mean", m.results?.latency?.mean, 0, 1e9],
+    ["results.throughput.tokensPerSec", m.results?.throughput?.tokensPerSec, 0, 1e9],
+    ["results.throughput.requestsPerSec", m.results?.throughput?.requestsPerSec, 0, 1e9],
+    ["results.quality.passRate", m.results?.quality?.passRate, 0, 1],
+    ["results.quality.score", m.results?.quality?.score, 0, 1],
+    ["results.resources.vramPeakGB", m.results?.resources?.vramPeakGB, 0, 10000],
+    ["results.resources.ramPeakGB", m.results?.resources?.ramPeakGB, 0, 100000],
+    ["results.resources.gpuUtilizationPct", m.results?.resources?.gpuUtilizationPct, 0, 100],
+    ["results.resources.cpuUtilizationPct", m.results?.resources?.cpuUtilizationPct, 0, 100],
+    ["results.resources.temperatureC", m.results?.resources?.temperatureC, -50, 200],
+    ["results.resources.powerW", m.results?.resources?.powerW, 0, 10000],
+    ["results.errors.count", m.results?.errors?.count, 0, 1e9],
+    ["results.errors.rate", m.results?.errors?.rate, 0, 1]
+  ];
+  for (const [name, v, min, max] of numericFields) {
+    if (v == null) continue; // missing measurement stays null
+    if (typeof v !== "number" || !Number.isFinite(v))
       errors.push(name + " must be a finite number or null");
+    else if (v < min || v > max)
+      errors.push(name + " out of range [" + min + "," + max + "]: " + v);
+  }
   if (m.integrity?.hash) {
     const { integrity, ...rest } = m;
-    if (sha256(deterministicStringify(rest)) !== integrity.hash) errors.push("integrity hash mismatch");
+    try {
+      if (sha256(deterministicStringify(rest)) !== integrity.hash) errors.push("integrity hash mismatch");
+    } catch { errors.push("manifest contains unsupported values; integrity unverifiable"); }
   } else errors.push("integrity hash missing");
   return errors;
 }
@@ -333,4 +361,49 @@ export async function captureNvidiaTelemetry(opts = {}) {
         });
       });
   });
+}
+
+// ---------- Evidence state machine ----------
+// Trust order; a state may only be reached through its named mechanism.
+// VERIFIED_HARDWARE_IDENTITY has no issuing mechanism in LensBench and
+// therefore remains unavailable; nothing may self-promote into it.
+export const EVIDENCE_STATES = ["NOT_AVAILABLE", "OPERATOR_SUPPLIED", "PARSED_INPUT",
+  "LIVE_CAPTURED", "INTEGRITY_VERIFIED", "VERIFIED_HARDWARE_IDENTITY"];
+export function evidenceState(evidence, manifestErrors) {
+  if (!evidence) return "NOT_AVAILABLE";
+  if (evidence.provenance === "OPERATOR_SUPPLIED") return "OPERATOR_SUPPLIED";
+  if (evidence.provenance === "PARSED_INPUT") return "PARSED_INPUT";
+  if (evidence.provenance === "LIVE_CAPTURED") {
+    // INTEGRITY_VERIFIED = live-captured record whose hashes/bindings/
+    // freshness validate. Still not hardware attestation.
+    return validateLiveCaptureEvidence(evidence).length === 0 &&
+           !(manifestErrors && manifestErrors.length)
+      ? "INTEGRITY_VERIFIED" : "LIVE_CAPTURED";
+  }
+  return "NOT_AVAILABLE"; // unknown/self-asserted provenance earns nothing
+}
+
+// Live-process executable verification: recompute the hash of the actual
+// bytes at the recorded path NOW. Detects replacement since capture when
+// run on the capture machine. Offline manifest inspection cannot do this:
+// after export, only internal consistency is provable, never that the
+// recorded hash ever matched a real NVIDIA binary.
+export async function verifyExecutableOnMachine(evidence) {
+  const fs = await import("node:fs");
+  if (!evidence?.resolvedExecutablePath || !evidence?.executableSha256)
+    return { verified: false, mode: "live_process", reason: "identity fields missing" };
+  let bytes;
+  try { bytes = fs.readFileSync(evidence.resolvedExecutablePath); }
+  catch (e) { return { verified: false, mode: "live_process",
+                       reason: "executable unreadable: " + e.code }; }
+  const actual = sha256(bytes);
+  return { verified: actual === evidence.executableSha256, mode: "live_process",
+           recordedSha256: evidence.executableSha256, actualSha256: actual,
+           note: "hash equality proves byte identity with capture time, not NVIDIA authenticity" };
+}
+export function offlineEvidenceNote() {
+  return "Offline inspection proves internal consistency only (hashes, bindings, " +
+         "freshness). It cannot prove the executable was genuine NVIDIA software, " +
+         "that capture ran on the claimed GPU, or that raw output was not fabricated " +
+         "before hashing. SHA256 is tamper-evidence, never hardware attestation.";
 }
