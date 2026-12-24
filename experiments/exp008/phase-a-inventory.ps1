@@ -73,7 +73,8 @@ function Resolve-Application($name, $requireExe) {
   # caller records NOT_AVAILABLE and must not execute anything.
   $result = [PSCustomObject]@{
     Accepted = $false; Reason = "not_found"; CommandType = "NOT_AVAILABLE"
-    ResolvedPath = $null; DisplayPath = "NOT_AVAILABLE"; Sha256 = "NOT_AVAILABLE"
+    ResolvedPath = $null; DisplayPath = "NOT_AVAILABLE"; RedactionApplied = $false
+    Sha256 = "NOT_AVAILABLE"
   }
   $cmd = Get-Command $name -ErrorAction SilentlyContinue
   if (-not $cmd) { return $result }
@@ -109,6 +110,7 @@ function Resolve-Application($name, $requireExe) {
   $result.Reason = "accepted"
   $result.ResolvedPath = $path
   $result.DisplayPath = Redact $path
+  $result.RedactionApplied = ($result.DisplayPath -ne $path)
   $result.Sha256 = $hash
   return $result
 }
@@ -139,11 +141,12 @@ try {
     # bytes or unavailable SHA256: do not execute; inventory continues.
     Log ("nvidia_smi: NOT_AVAILABLE reason=" + $smi.Reason)
   } else {
-    # Resolved path (the exact file executed) is recorded separately
-    # from the redacted display path; Redact only alters the profile
-    # prefix, so no account name is recorded either way.
-    Log ("nvidia_smi_resolved_path: " + (Redact $smi.ResolvedPath))
-    Log ("nvidia_smi_display_path: " + $smi.DisplayPath)
+    # The in-memory execution path ($smi.ResolvedPath) is the exact
+    # validated absolute path. The report records only its redacted
+    # form, labelled as such, plus whether redaction changed it;
+    # no account name is ever recorded.
+    Log ("nvidia_smi_resolved_path_redacted: " + $smi.DisplayPath)
+    Log ("nvidia_smi_path_redaction_applied: " + $smi.RedactionApplied.ToString().ToLower())
     Log ("nvidia_smi_sha256: " + $smi.Sha256)
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $smi.ResolvedPath
@@ -175,8 +178,8 @@ try {
     Log ("tool_${tool}_command_type: " + $c.CommandType)
     if ($c.Accepted) {
       Log ("tool_${tool}_executable_found: true")
-      Log ("tool_${tool}_resolved_path: " + (Redact $c.ResolvedPath))
-      Log ("tool_${tool}_display_path: " + $c.DisplayPath)
+      Log ("tool_${tool}_resolved_path_redacted: " + $c.DisplayPath)
+      Log ("tool_${tool}_path_redaction_applied: " + $c.RedactionApplied.ToString().ToLower())
       Log ("tool_${tool}_sha256: " + $c.Sha256)
       try { Log ("tool_${tool}_file_version: " + (Get-Item -LiteralPath $c.ResolvedPath).VersionInfo.FileVersion) }
       catch { Log ("tool_${tool}_file_version: NOT_AVAILABLE") }

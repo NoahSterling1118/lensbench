@@ -82,8 +82,8 @@ test("nvidia-smi executes only the accepted resolved path", () => {
   assert.match(ps1, /\$psi\.FileName = \$smi\.ResolvedPath/);
   assert.doesNotMatch(ps1, /\$psi\.FileName = \$smi\.Source/);
   assert.match(ps1, /nvidia_smi: NOT_AVAILABLE reason=/);
-  assert.match(ps1, /nvidia_smi_resolved_path:/);
-  assert.match(ps1, /nvidia_smi_display_path:/);
+  assert.match(ps1, /nvidia_smi_resolved_path_redacted:/);
+  assert.match(ps1, /nvidia_smi_path_redaction_applied:/);
 });
 
 test("specification model: adversarial command types never execute", () => {
@@ -120,4 +120,26 @@ test("script contains no PowerShell 7-only syntax (static inspection)", () => {
   assert.doesNotMatch(ps1, /\?\?|\?\.|&&|\|\|/);
   assert.doesNotMatch(ps1, /ForEach-Object\s+-Parallel/);
   assert.doesNotMatch(ps1, /\bternary\b/);
+});
+
+// --- REVISION 4: honest report field semantics ---
+test("redacted paths are never labelled as exact raw paths", () => {
+  // Previous misleading semantics must not return.
+  assert.doesNotMatch(ps1, /nvidia_smi_resolved_path:/);
+  assert.doesNotMatch(ps1, /nvidia_smi_display_path:/);
+  assert.doesNotMatch(ps1, /_display_path:/);
+  assert.doesNotMatch(ps1, /tool_\$\{tool\}_resolved_path:/);
+  // Honest fields present for nvidia-smi and inventoried tools.
+  assert.match(ps1, /nvidia_smi_resolved_path_redacted:/);
+  assert.match(ps1, /nvidia_smi_path_redaction_applied:/);
+  assert.match(ps1, /nvidia_smi_sha256:/);
+  assert.match(ps1, /nvidia_smi_command_type:/);
+  assert.match(ps1, /tool_\$\{tool\}_resolved_path_redacted:/);
+  assert.match(ps1, /tool_\$\{tool\}_path_redaction_applied:/);
+  // Redaction flag derives from an actual path comparison.
+  assert.match(ps1, /RedactionApplied = \(\$result\.DisplayPath -ne \$path\)/);
+  // Execution still uses the exact validated in-memory path, not the
+  // redacted display value.
+  assert.match(ps1, /\$psi\.FileName = \$smi\.ResolvedPath/);
+  assert.doesNotMatch(ps1, /\$psi\.FileName = \$smi\.DisplayPath/);
 });
