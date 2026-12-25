@@ -1,0 +1,3 @@
+# Zero-Cost Resource & Deadline Register 006
+Huawei FDE voucher apply by 2027-01-31 18:00 Beijing. CS50 AI certificate claim by 2027-06-30 23:59 UTC. HF Agents: no deadline. MS Applied Skills: rolling, 72h retake wait. Databricks Learning Festival: periodic, 50% voucher only (still paid exam — BLOCKED). NVIDIA DLI pass: NOT_VERIFIED/promo ended; welcome email uninspected. Weekly opportunity scan across MS/NVIDIA/Google/AWS/IBM/HF/Harvard/DeepLearning.AI/Linux Foundation/Cisco/Databricks/Snowflake/Kaggle/Huawei.
+Candidate personal actions: account registrations, HF quiz/final submission, MS lab assessment, Kaggle notebook exercises, IBM completions, Huawei labs/exam, CS50 projects.
