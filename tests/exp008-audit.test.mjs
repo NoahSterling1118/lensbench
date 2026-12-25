@@ -271,3 +271,24 @@ test("GGUF parser work budget rejects adversarial arrays up front", () => {
   // One malformed file cannot abort the inventory: parser is wrapped.
   assert.match(a2, /try \{ Inspect-GgufHeader \$e\.FullName \}/);
 });
+
+// --- EXP008 cancellation + local cleanup script ---
+const cleanup = readFileSync(new URL("../experiments/exp008/exp008-local-cleanup.ps1", import.meta.url), "utf8");
+const cancel = readFileSync(new URL("../experiments/exp008/CANCELLATION.md", import.meta.url), "utf8");
+test("cleanup script is inventory-first and scope-locked", () => {
+  assert.ok(cleanup.includes('"H:\\LENSBENCH\\experiments\\exp008"'));
+  assert.ok(cleanup.includes('"H:\\lensbench-exp008"'));
+  assert.match(cleanup, /param\(\[switch\]\$Execute\)/);
+  assert.match(cleanup, /INVENTORY_ONLY nothing deleted/);
+  assert.doesNotMatch(cleanup, /Remove-Item[^\n]*-Recurse/);
+  assert.match(cleanup, /UNCERTAIN_QUARANTINE/);
+  assert.match(cleanup, /RETAIN_PHASE_A_EVIDENCE/);
+  assert.match(cleanup, /phase-a-inventory-20261224T175138Z\.txt/);
+  assert.doesNotMatch(cleanup, /Start-Process|Invoke-WebRequest|Stop-Service/i);
+});
+test("cancellation record is explicit and preserves history", () => {
+  assert.match(cancel, /PERMANENTLY_CANCELLED/);
+  assert.match(cancel, /EXP008_PHASE_A2=ABANDONED/);
+  assert.match(cancel, /EXP008_PHASE_D=CANCELLED/);
+  assert.match(cancel, /PASS_OWNER_EXECUTED/);
+});
