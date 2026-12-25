@@ -1,0 +1,2 @@
+# Weekly Opportunity Report — 2026-12-24 (initial)
+New/verified: NVIDIA Developer Program free DLI pass (terms pending Owner join); HF Agents two free certificates, no deadline; Kaggle Learn per-course free certificates; IBM SkillsBuild free Credly credentials; Microsoft Applied Skills free lab credentials. DLI free courses carry no certificate; NVIDIA exams $125+ BLOCKED. Next scan: hackathon calendar, DLI catalog changes, voucher programs. Cadence: weekly update appended with date, sources, status changes only.
