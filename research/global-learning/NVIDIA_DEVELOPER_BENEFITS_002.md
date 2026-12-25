@@ -1,0 +1,2 @@
+# NVIDIA Developer Benefits 002 (2026-12-24)
+Account-confirmed benefits: NONE VERIFIED (not signed in). Public official benefits (prior verification): free membership, tools/SDKs, NGC catalog, early access, forums, DLI access, one free DLI course pass for new members (terms unverified). NIM hosted trial, NeMo/Triton/TensorRT-LLM/CUDA-X/Isaac/Omniverse learning resources: documentation/free-tier availability to verify per resource inside account; production use and paid tiers BLOCKED. No benefit claimed as account-confirmed.
