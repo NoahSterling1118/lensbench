@@ -1,0 +1,2 @@
+# EXECUTION_008 Receipt (2026-12-25, $0)
+Transition to acquisition. Actual operation: HF Practice Set A presented to candidate in chat (answer key withheld); GAIA local agent design retained, live inference NOT_RUN (no lawful free endpoint; existing-hardware route requires Owner-operated workstation, EXP008 cancellation respected — no new GPU experiment); MS launch conditions verified in 007, assessment not launched; Kaggle/IBM/Databricks account status UNKNOWN (candidate registration required). Huawei deadline protected; CS50 parallel. No scores/completions fabricated.
