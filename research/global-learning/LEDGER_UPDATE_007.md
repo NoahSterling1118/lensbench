@@ -1,0 +1,3 @@
+# Global Credential Ledger Update 007
+Huawei FDE: IN_PROGRESS, voucher deadline 2027-01-31 18:00 Beijing protected, platform labs priority (separate track, not interrupted). CS50 AI: IN_PROGRESS, claim by 2027-06-30, completion != issuance. HF/MS/Kaggle/IBM/Databricks: FREE_ENROLLMENT_AVAILABLE, NOT_STARTED. No completions/credentials claimed. Kaggle/IBM materials prepared; completions tracked separately on issuer evidence.
+Candidate actions: HF account+Unit1 study+practice sets A/B+official quiz; use-case+GAIA submission; MS account+lab when ready; Kaggle/IBM/Databricks accounts+exercises/quizzes; Huawei labs/exam; CS50 projects.
