@@ -50,3 +50,34 @@ test('reference adapter is mock-classified, no live inference', async () => {
   const r = await mockAdapter.infer('hi');
   assert.equal(r.classification, 'MOCK_CONTRACT'); assert.equal(mockAdapter.kind, 'REFERENCE_ADAPTER');
 });
+import { classifyFailure, parseModelAction, reconcileObservations, makeBudget, createAdapterContract, evaluationReport } from './agent.mjs';
+test('failure classification', () => {
+  assert.equal(classifyFailure(new Error('permission_denied:x')), 'PERMISSION');
+  assert.equal(classifyFailure(new Error('timeout')), 'TIMEOUT');
+  assert.equal(classifyFailure(new Error('???')), 'UNKNOWN');
+});
+test('malformed model outputs rejected', () => {
+  assert.equal(parseModelAction('not json').error, 'MALFORMED_JSON');
+  assert.equal(parseModelAction('{"type":"hack"}').error, 'MALFORMED_ACTION');
+  assert.equal(parseModelAction('{"type":"final","answer":"42"}').action.answer, '42');
+});
+test('conflicting observations flagged, not merged', () => {
+  assert.equal(reconcileObservations([{value:'Paris'},{value:'Paris'}]).status, 'CONSISTENT');
+  assert.equal(reconcileObservations([{value:'Paris'},{value:'Lyon'}]).status, 'CONFLICT');
+});
+test('resource budget enforced', () => {
+  const b = makeBudget({ maxSteps: 2, maxToolCalls: 1 });
+  b.step(); b.step(); assert.throws(() => b.step(), /budget:steps/);
+  b.toolCall(); assert.throws(() => b.toolCall(), /budget:tool_calls/);
+});
+test('adapter contract: capabilities, latency, timeout classification', async () => {
+  const a = createAdapterContract({ name:'mock', capabilities:['tool_calls'], infer: async () => ({ text:'ok', tokens: 3 }) });
+  assert.deepEqual(a.capabilities(), ['tool_calls']);
+  const r = await a.infer('hi'); assert.equal(r.text, 'ok'); assert.ok(r.latencyMs >= 0);
+  const slow = createAdapterContract({ name:'slow', timeoutMs: 5, infer: () => new Promise(res => setTimeout(() => res({text:'late'}), 50)) });
+  await assert.rejects(() => slow.infer('hi'), /timeout/);
+});
+test('deterministic evaluation report', () => {
+  const rep = evaluationReport([{answer:'42',expected:'42'}]);
+  assert.deepEqual(rep, { classification:'MOCK_CONTRACT', correct:1, total:1, rate:1, deterministic:true });
+});

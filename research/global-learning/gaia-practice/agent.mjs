@@ -66,3 +66,50 @@ export function createModelAdapter({ name, infer }) {
   return { name, kind: 'REFERENCE_ADAPTER', infer: async (prompt) => infer(prompt) };
 }
 export const mockAdapter = createModelAdapter({ name: 'mock', infer: async () => ({ text: 'mock', classification: 'MOCK_CONTRACT' }) });
+
+// EXECUTION_017 extensions
+export function classifyFailure(err) {
+  const m = String(err?.message || err);
+  if (/permission_denied/.test(m)) return 'PERMISSION';
+  if (/unknown_tool/.test(m)) return 'TOOL_SELECTION';
+  if (/unsafe|missing:|type:/.test(m)) return 'ARGUMENT';
+  if (/timeout/i.test(m)) return 'TIMEOUT';
+  return 'UNKNOWN';
+}
+export function parseModelAction(text) {
+  try {
+    const obj = JSON.parse(text);
+    if (!obj || typeof obj !== 'object' || !['tool','final'].includes(obj.type)) return { error: 'MALFORMED_ACTION' };
+    if (obj.type === 'tool' && typeof obj.tool !== 'string') return { error: 'MALFORMED_ACTION' };
+    return { action: obj };
+  } catch { return { error: 'MALFORMED_JSON' }; }
+}
+export function reconcileObservations(obs) {
+  const values = [...new Set(obs.map(o => String(o.value)))];
+  return values.length === 1 ? { status: 'CONSISTENT', value: values[0] } : { status: 'CONFLICT', values };
+}
+export function makeBudget({ maxSteps = 10, maxToolCalls = 10 } = {}) {
+  let steps = 0, calls = 0;
+  return {
+    step() { if (++steps > maxSteps) throw new Error('budget:steps'); },
+    toolCall() { if (++calls > maxToolCalls) throw new Error('budget:tool_calls'); },
+    usage: () => ({ steps, calls }),
+  };
+}
+export function createAdapterContract({ name, capabilities = [], infer, timeoutMs = 1000 }) {
+  return {
+    name, capabilities: () => [...capabilities],
+    async infer(prompt) {
+      const start = Date.now();
+      const result = await Promise.race([
+        infer(prompt),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs)),
+      ]);
+      return { ...result, latencyMs: Date.now() - start, classification: result.classification || 'MOCK_CONTRACT' };
+    },
+  };
+}
+export function evaluationReport(results) {
+  const score = scorePractice(results);
+  return { classification: 'MOCK_CONTRACT', ...score, deterministic: true };
+}
